@@ -256,8 +256,8 @@ export function CatalogTable({
 }
 
 /** A single keyboard-accessible viewport that ends at a complete table row. */
-export function WholeRowViewport({ children, className = '', label = 'Danh sách dữ liệu', fillPage = false }: {
-  children: React.ReactNode; className?: string; label?: string; fillPage?: boolean;
+export function WholeRowViewport({ children, className = '', label = 'Danh sách dữ liệu' }: {
+  children: React.ReactNode; className?: string; label?: string;
 }) {
   const ref = React.useRef<HTMLDivElement>(null);
   React.useLayoutEffect(() => {
@@ -278,26 +278,10 @@ export function WholeRowViewport({ children, className = '', label = 'Danh sách
         const css = window.getComputedStyle(element);
         const padding = (parseFloat(css.paddingTop) || 0) + (parseFloat(css.paddingBottom) || 0);
         const border = (parseFloat(css.borderTopWidth) || 0) + (parseFloat(css.borderBottomWidth) || 0);
-        let outerLimit = element.getBoundingClientRect().height;
+        const outerLimit = element.getBoundingClientRect().height;
         // clientHeight is integer-rounded; subpixel layout is not a scrollbar.
         const bar = Math.max(0, Math.round(element.getBoundingClientRect().height - border) - element.clientHeight);
-        if (fillPage) {
-          const page = element.closest<HTMLElement>('.managed-documents');
-          const pager = page?.querySelector<HTMLElement>(':scope > .catalog-pagination');
-          const card = element.parentElement;
-          if (page && pager && card) {
-            const gap = parseFloat(window.getComputedStyle(page).rowGap) || 0;
-            const cardCss = window.getComputedStyle(card);
-            let tail = (parseFloat(cardCss.paddingBottom) || 0) + (parseFloat(cardCss.borderBottomWidth) || 0);
-            for (let sibling = element.nextElementSibling; sibling; sibling = sibling.nextElementSibling) {
-              const siblingCss = window.getComputedStyle(sibling);
-              tail += sibling.getBoundingClientRect().height + (parseFloat(siblingCss.marginTop) || 0) + (parseFloat(siblingCss.marginBottom) || 0);
-            }
-            // Include the unused page space above pagination before fitting complete rows.
-            outerLimit = Math.max(0, pager.getBoundingClientRect().top - gap - element.getBoundingClientRect().top - tail);
-          }
-        }
-        const available = fillPage ? outerLimit - padding - border - bar : element.clientHeight - padding;
+        const available = element.clientHeight - padding;
         if (table.getBoundingClientRect().height <= available + 0.5) return;
         const rows = Array.from(table.tBodies[0]?.rows || []);
         const footerRows = Array.from(table.tFoot?.rows || []);
@@ -335,6 +319,8 @@ export function WholeRowViewport({ children, className = '', label = 'Danh sách
     observer.observe(table);
     const container = element.closest?.('.paged-data-page, .proposal-dialog, .document-list-page');
     if (container) observer.observe(container);
+    const managedCard = element.closest('.managed-documents > .table-container');
+    if (managedCard) observer.observe(managedCard);
     const products = element.closest?.('.initial-products-section');
     if (products && products !== container) observer.observe(products);
     return () => {
@@ -345,7 +331,7 @@ export function WholeRowViewport({ children, className = '', label = 'Danh sách
     };
     // Selection changes do not change the geometry. ResizeObserver handles data
     // and wrapping changes without tearing down the viewport on every checkbox.
-  }, [className, fillPage]);
+  }, [className]);
   return <div ref={ref} tabIndex={0} aria-label={label} className={cn('data-scroll whole-row-viewport', className)}>{children}</div>;
 }
 

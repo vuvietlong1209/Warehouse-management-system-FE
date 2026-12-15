@@ -1,14 +1,31 @@
 'use client';
 
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
+import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import {
-  Calendar, Download, Wallet, Banknote, LogIn, LogOut,
+  Download, Wallet, Banknote, LogIn, LogOut,
 } from 'lucide-react';
 import { useWarehouse } from '@/context/WarehouseContext';
-import { formatDateVN } from '@/components/ui';
-import { DashboardProductChart } from '@/components/dashboard-product-chart';
 import { DashboardIdleStock } from '@/components/dashboard-idle-stock';
+import { DashboardDatePicker } from '@/components/dashboard-date-picker';
+import { buildExportTrend, inDashboardPeriod, type DashboardPeriod } from '@/lib/dashboard-period';
+
+const DashboardProductChart = dynamic(
+  () => import('@/components/dashboard-product-chart').then(module => module.DashboardProductChart),
+  {
+    ssr: false,
+    loading: () => (
+      <div role="status" className="flex min-h-[360px] items-center justify-center rounded-xl border border-slate-200/80 bg-white text-sm text-slate-600 shadow-card">
+        Đang tải biểu đồ…
+      </div>
+    ),
+  },
+);
+const DashboardTrendChart = dynamic(
+  () => import('@/components/dashboard-product-chart').then(module => module.DashboardTrendChart),
+  { ssr: false },
+);
 
 function formatCurrencyShort(amount: number): string {
   if (amount >= 1_000_000_000) {
@@ -22,36 +39,40 @@ function formatCurrencyShort(amount: number): string {
 
 export default function DashboardPage() {
   const { items, goodsReceipts, goodsIssues } = useWarehouse();
+  const [period, setPeriod] = useState<DashboardPeriod | null>(null);
+  const receipts = useMemo(() => period ? goodsReceipts.filter(row => inDashboardPeriod(row.order_date, period)) : goodsReceipts, [goodsReceipts, period]);
+  const issues = useMemo(() => period ? goodsIssues.filter(row => inDashboardPeriod(row.order_date, period)) : goodsIssues, [goodsIssues, period]);
+  const trend = useMemo(() => period && period.from !== period.to ? buildExportTrend(issues, period) : null, [issues, period]);
 
   // 1. Dynamic KPI Calculations
   const totalImportQty = useMemo(() => {
-    return goodsReceipts.filter(po => po.receipt_status === 'Confirmed').reduce((sum, po) =>
+    return receipts.filter(po => po.receipt_status === 'Confirmed').reduce((sum, po) =>
       sum + po.items.reduce((itemSum, item) => itemSum + (Number(item.quantity_ordered) || 0), 0), 0
     );
-  }, [goodsReceipts]);
+  }, [receipts]);
 
   const totalExportQty = useMemo(() => {
-    return goodsIssues.filter(so => so.issue_status === 'Confirmed').reduce((sum, so) =>
+    return issues.filter(so => so.issue_status === 'Confirmed').reduce((sum, so) =>
       sum + so.items.reduce((itemSum, item) => itemSum + (Number(item.quantity_ordered) || 0), 0), 0
     );
-  }, [goodsIssues]);
+  }, [issues]);
 
   const totalMoneyOut = useMemo(() => {
-    return goodsReceipts.filter(po => po.receipt_status === 'Confirmed').reduce((sum, po) =>
+    return receipts.filter(po => po.receipt_status === 'Confirmed').reduce((sum, po) =>
       sum + po.items.reduce((itemSum, item) => itemSum + Number(item.inventory_value ?? ((Number(item.quantity_ordered) || 0) * (Number(item.unit_price) || 0))), 0), 0
     );
-  }, [goodsReceipts]);
+  }, [receipts]);
 
   const totalMoneyIn = useMemo(() => {
-    return goodsIssues.filter(so => so.issue_status === 'Confirmed').reduce((sum, so) =>
+    return issues.filter(so => so.issue_status === 'Confirmed').reduce((sum, so) =>
       sum + so.items.reduce((itemSum, item) => itemSum + ((Number(item.quantity_ordered) || 0) * (Number(item.unit_price) || 0)), 0), 0
     );
-  }, [goodsIssues]);
+  }, [issues]);
 
   const { topMostExported, topRevenueProducts } = useMemo(() => {
     const products = new Map<number, { id: number; code: string; name: string; value: number; revenue: number }>();
     const catalog = new Map(items.map(item => [item.id, item]));
-    for (const issue of goodsIssues.filter(row => row.issue_status === 'Confirmed')) {
+    for (const issue of issues.filter(row => row.issue_status === 'Confirmed')) {
       for (const line of issue.items) {
         const item = catalog.get(line.item_id);
         const product = products.get(line.item_id) || { id: line.item_id, code: item?.code || line.item_code || String(line.item_id),
@@ -67,9 +88,7 @@ export default function DashboardPage() {
       topRevenueProducts: rows.filter(row => row.revenue > 0).sort((a, b) => b.revenue - a.revenue || a.code.localeCompare(b.code, 'vi'))
         .slice(0, 5).map(row => ({ ...row, value: row.revenue })),
     };
-  }, [items, goodsIssues]);
-
-  const todayStr = useMemo(() => formatDateVN(new Date().toISOString()), []);
+  }, [items, issues]);
 
   return (
     <div className="space-y-5">
@@ -77,11 +96,8 @@ export default function DashboardPage() {
       <div className="page-header">
         <h1 className="page-title">Bảng điều khiển tổng quan</h1>
 
-        <div className="flex items-center gap-2.5">
-          <div className="date-value flex min-h-9 items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 text-[13px] font-medium shadow-xs">
-            <Calendar className="size-4 text-slate-400" />
-            <span suppressHydrationWarning>Hôm nay: {todayStr}</span>
-          </div>
+        <div className="relative flex flex-wrap items-center gap-2.5">
+          <DashboardDatePicker value={period} onApply={setPeriod} />
 
           <Link
             href="/reports"
@@ -111,7 +127,7 @@ export default function DashboardPage() {
           <div className="mt-3 pt-3 border-t border-slate-100 flex items-center justify-between text-xs">
             <span className="text-slate-500">Chứng từ PO</span>
             <span className="font-semibold text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-100">
-              {goodsReceipts.length} phiếu
+              {receipts.length} phiếu
             </span>
           </div>
         </div>
@@ -132,7 +148,7 @@ export default function DashboardPage() {
           <div className="mt-3 pt-3 border-t border-slate-100 flex items-center justify-between text-xs">
             <span className="text-slate-500">Chứng từ SO</span>
             <span className="font-semibold text-blue-600 bg-blue-50 px-2 py-0.5 rounded border border-blue-100">
-              {goodsIssues.length} phiếu
+              {issues.length} phiếu
             </span>
           </div>
         </div>
@@ -180,11 +196,12 @@ export default function DashboardPage() {
         </div>
       </div>
 
+      {trend && <DashboardTrendChart {...trend} />}
       <div className="grid grid-cols-1 gap-5 min-[1100px]:grid-cols-2">
         <DashboardProductChart title="Sản phẩm xuất nhiều nhất" data={topMostExported}/>
         <DashboardProductChart title="Sản phẩm có doanh thu cao nhất" data={topRevenueProducts} revenue/>
       </div>
-      <DashboardIdleStock/>
+      <DashboardIdleStock asOfDate={period?.to} />
     </div>
   );
 }

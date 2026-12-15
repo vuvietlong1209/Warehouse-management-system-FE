@@ -27,9 +27,22 @@ export function DocumentOperationEditor({ kind, doc, tab, busy, onCancel, onSave
   }));
   const requestKey = useRef(crypto.randomUUID());
   const change = (index: number, field: string, value: number) => setLines(current => current.map((line, i) => i === index ? { ...line, [field]: value } : line));
+  const issueUnderReservation = !receipt && doc.lifecycle_status === 'Active';
+  const productLines = tab === 'movement' ? lines.map((line, index) => {
+    const d=doc.items.find(d=>d.id===line.detail_id)!, own=movement?.items.filter(x=>(receipt?x.goods_receipt_detail_id:x.goods_issue_detail_id)===d.id).reduce((sum,x)=>sum+Number(receipt?x.paid_quantity:x.quantity),0)||0;
+    const otherLines=lines.filter((x,i)=>i!==index&&x.bin_id===line.bin_id&&(receipt||doc.items.find(d=>d.id===x.detail_id)?.item_id===d.item_id)).reduce((sum,x)=>sum+x.quantity+x.bonus_quantity,0);
+    const pending=doc.items.filter(x=>x.bin_id===line.bin_id&&(receipt||x.item_id===d.item_id)).reduce((sum,x)=>sum+Number(x.pending_quantity),0)-(movement?.items.filter(x=>{const root=doc.items.find(d=>d.id===(receipt?x.goods_receipt_detail_id:x.goods_issue_detail_id));return root?.bin_id===line.bin_id&&(receipt||root.item_id===d.item_id);}).reduce((sum,x)=>sum+Number(x.quantity),0)||0);
+    const physical = feasibleAtBin(receipt,doc,d.item_id,line.bin_id,source);
+    const lineLimit = issueUnderReservation ? Math.min(physical, Number(d.reserved_quantity || 0)) : physical;
+    const feasible = Math.max(0, lineLimit - otherLines - Math.max(0,pending));
+    const needed = Math.max(0, Number(d.remaining_quantity) - Math.max(0, Number(d.pending_quantity) - own));
+    return {key:`${d.id}:${index}`,code:d.item_code,name:d.item_name,unit:d.unit,bin:`${d.bin_code?`${d.bin_code} · `:''}${d.bin_description}`,binId:line.bin_id,quantity:line.quantity,neededQuantity:needed,unitPrice:Number(d.unit_price),feasibleQuantity:Number.isFinite(feasible)?feasible:undefined};
+  }) : [];
   const submit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault(); setError('');
     if (tab === 'movement' && !lines.some(line => line.quantity + line.bonus_quantity > 0)) { setError('Nhập lượng thực hiện lớn hơn 0.'); return; }
+    const exceeds = issueUnderReservation && productLines.find(row => row.quantity > (row.feasibleQuantity ?? Infinity) + 1e-8);
+    if (exceeds) { setError(`${exceeds.code}: lượng xuất khả thi còn ${fmt(exceeds.feasibleQuantity)}. Hãy giảm lượng xuất hoặc giữ chỗ thêm.`); return; }
     try { await onSave(tab === 'payment' ? { payment_date: date, purpose: purpose === 'SECURITY_REFUND' ? 'REFUND' : purpose, amount, method, note, refund_of_id: Number(refund) || null, request_key: requestKey.current }
       : { operation_date: date, description: note, items: lines.filter(line => line.quantity + line.bonus_quantity > 0), request_key: requestKey.current }); }
     catch (e) { setError((e as Error).message); }
@@ -44,13 +57,7 @@ export function DocumentOperationEditor({ kind, doc, tab, busy, onCancel, onSave
       <section aria-label="Sản phẩm lần thực hiện" className="initial-products-section">
         <div className="initial-section-heading"><h4>Sản phẩm {receipt ? 'nhập' : 'xuất'} kho</h4><span>{lines.length} sản phẩm</span></div>
         <DocumentProductLines receiptOperation={receipt} issueOperation={!receipt} limitToFeasible={receipt||doc.lifecycle_status!=='Draft'} search={search} label={receipt ? 'nhập' : 'xuất'} viewportLabel="Danh sách sản phẩm lần thực hiện" inputLabel={index => `Lượng lần này ${doc.items.find(d => d.id === lines[index].detail_id)!.item_code}`}
-          lines={lines.map((line, index) => {
-            const d=doc.items.find(d=>d.id===line.detail_id)!, own=movement?.items.filter(x=>(receipt?x.goods_receipt_detail_id:x.goods_issue_detail_id)===d.id).reduce((sum,x)=>sum+Number(receipt?x.paid_quantity:x.quantity),0)||0;
-            const otherLines=lines.filter((x,i)=>i!==index&&x.bin_id===line.bin_id&&(receipt||doc.items.find(d=>d.id===x.detail_id)?.item_id===d.item_id)).reduce((sum,x)=>sum+x.quantity+x.bonus_quantity,0);
-            const pending=doc.items.filter(x=>x.bin_id===line.bin_id&&(receipt||x.item_id===d.item_id)).reduce((sum,x)=>sum+Number(x.pending_quantity),0)-(movement?.items.filter(x=>{const root=doc.items.find(d=>d.id===(receipt?x.goods_receipt_detail_id:x.goods_issue_detail_id));return root?.bin_id===line.bin_id&&(receipt||root.item_id===d.item_id);}).reduce((sum,x)=>sum+Number(x.quantity),0)||0);
-            const feasible=Math.max(0,feasibleAtBin(receipt,doc,d.item_id,line.bin_id,source)-otherLines-Math.max(0,pending));
-            return {key:`${d.id}:${index}`,code:d.item_code,name:d.item_name,unit:d.unit,bin:`${d.bin_code?`${d.bin_code} · `:''}${d.bin_description}`,binId:line.bin_id,quantity:line.quantity,neededQuantity:Number(d.recordable_quantity)+own,unitPrice:Number(d.unit_price),feasibleQuantity:Number.isFinite(feasible)?feasible:undefined};
-          })}
+          lines={productLines}
           onQuantityChange={(index, quantity) => change(index, 'quantity', quantity)} />
       </section>
     </fieldset>

@@ -57,7 +57,8 @@ export default function CreateInventoryCheckPage() {
   const [fromDate, setFromDate] = useState(today);
   const [toDate, setToDate] = useState(today);
   const [warehouseId, setWarehouseId] = useState(firstWarehouseId);
-  const [description, setDescription] = useState('');
+  const [reason, setReason] = useState<'ROUTINE' | 'DAMAGE'>('ROUTINE');
+  const damage = reason === 'DAMAGE';
   const [checkDetails, setCheckDetails] = useState<CheckLine[]>([
     { item_id: items[0]?.id || 1, bin_id: firstBinId, actual_quantity: 0 },
   ]);
@@ -97,12 +98,16 @@ export default function CreateInventoryCheckPage() {
       notify({ tone: 'warning', title: 'Khoảng thời gian chưa hợp lệ', message: 'Ngày bắt đầu kiểm kê phải nhỏ hơn hoặc bằng ngày kết thúc.' });
       return;
     }
+    if (damage && checkDetails.some(line => line.actual_quantity <= 0)) {
+      notify({ tone: 'warning', title: 'Nhập số lượng hàng lỗi lớn hơn 0 cho từng dòng' });
+      return;
+    }
     if (!submission.begin()) return;
     try {
       if (approveImmediately) {
         const accepted = await confirmAction({
           title: 'Lưu và hoàn tất phiếu kiểm kê?',
-          message: `${code}\nHoàn tất ngay và cập nhật chênh lệch vào tồn kho.`,
+          message: `${code}\n${damage ? 'Chuyển hàng lỗi sang Kho hàng lỗi · Vị trí cách ly.' : 'Hoàn tất ngay và cập nhật chênh lệch vào tồn kho.'}`,
           confirmLabel: 'Lưu và hoàn tất',
           tone: 'warning',
         });
@@ -124,7 +129,7 @@ export default function CreateInventoryCheckPage() {
           bin_description: bin?.description,
           book_quantity: bookQuantity,
           actual_quantity: Number(line.actual_quantity),
-          discrepancy: Number(line.actual_quantity) - bookQuantity,
+          discrepancy: damage ? 0 : Number(line.actual_quantity) - bookQuantity,
           discrepancy_handled: false,
         };
       });
@@ -135,7 +140,8 @@ export default function CreateInventoryCheckPage() {
         to_date: toDate,
         warehouse_id: warehouseId,
         user_id: user!.id,
-        description,
+        description: '',
+        check_reason: reason,
         check_status: 'InProgress',
         status: true,
         details,
@@ -156,7 +162,7 @@ export default function CreateInventoryCheckPage() {
           submission.navigate(() => router.push('/documents/inventory-checks'));
           return;
         }
-        notify({ tone: 'success', title: 'Đã lưu và hoàn tất kiểm kê', message: `${code} đã cập nhật chênh lệch vào tồn kho.` });
+        notify({ tone: 'success', title: 'Đã lưu và hoàn tất kiểm kê', message: `${code} ${damage ? 'đã chuyển hàng lỗi sang kho cách ly.' : 'đã cập nhật chênh lệch vào tồn kho.'}` });
       } else {
         notify({ tone: 'success', title: 'Đã tạo phiếu kiểm kê', message: `${code} đang ở trạng thái đang thực hiện.` });
       }
@@ -183,8 +189,9 @@ export default function CreateInventoryCheckPage() {
           <dl className="space-y-3 text-sm">
             <div className="flex items-center justify-between gap-3"><dt className="text-slate-500">Số mặt hàng</dt><dd className="font-semibold text-slate-900">{checkDetails.length}</dd></div>
             <div className="flex items-center justify-between gap-3"><dt className="text-slate-500">Tồn sổ sách</dt><dd className="font-semibold tabular-nums text-slate-900">{totals.book.toLocaleString('vi-VN')}</dd></div>
-            <div className="flex items-center justify-between gap-3"><dt className="text-slate-500">Tồn thực tế</dt><dd className="font-semibold tabular-nums text-blue-700">{totals.actual.toLocaleString('vi-VN')}</dd></div>
-            <div className="flex items-center justify-between gap-3 border-t border-slate-100 pt-3"><dt className="font-semibold text-slate-700">Tổng chênh lệch</dt><dd className={`text-xl font-bold tabular-nums ${totals.difference > 0 ? 'text-emerald-600' : totals.difference < 0 ? 'text-rose-600' : 'text-slate-500'}`}>{totals.difference > 0 ? '+' : ''}{totals.difference.toLocaleString('vi-VN')}</dd></div>
+            <div className="flex items-center justify-between gap-3"><dt className="text-slate-500">{damage ? 'Tổng hàng lỗi' : 'Tồn thực tế'}</dt><dd className="font-semibold tabular-nums text-blue-700">{totals.actual.toLocaleString('vi-VN')}</dd></div>
+            {damage ? <div className="border-t border-slate-100 pt-3"><dt className="text-slate-500">Nơi chuyển đến</dt><dd className="font-semibold">Kho hàng lỗi · Vị trí cách ly</dd></div>
+              : <div className="flex items-center justify-between gap-3 border-t border-slate-100 pt-3"><dt className="font-semibold text-slate-700">Tổng chênh lệch</dt><dd className={`text-xl font-bold tabular-nums ${totals.difference > 0 ? 'text-emerald-600' : totals.difference < 0 ? 'text-rose-600' : 'text-slate-500'}`}>{totals.difference > 0 ? '+' : ''}{totals.difference.toLocaleString('vi-VN')}</dd></div>}
           </dl>
           <div className="space-y-2 border-t border-slate-100 pt-4">
             <Button type="submit" form="create-inventory-check-form" name="submissionMode" value="pending" disabled={submitting} className="w-full"><Save className="size-4" />{submitting ? 'Đang xử lý...' : 'Lưu phiếu kiểm kê'}</Button>
@@ -206,12 +213,12 @@ export default function CreateInventoryCheckPage() {
             <div><label htmlFor="check-from-date" className="form-label">Từ ngày<RequiredMark /></label><ShortDateField id="check-from-date" label="Từ ngày" value={fromDate} onChange={setFromDate}  max={toDate} required /></div>
             <div><label htmlFor="check-to-date" className="form-label">Đến ngày<RequiredMark /></label><ShortDateField id="check-to-date" label="Đến ngày" value={toDate} onChange={setToDate} min={fromDate}  required /></div>
             <div><label htmlFor="check-warehouse" className="form-label">Kho kiểm kê<RequiredMark /></label><SearchableSelect id="check-warehouse" label="Kho kiểm kê" value={warehouseId} onChange={value => changeWarehouse(Number(value))} options={warehouses.map(warehouse => ({ value: warehouse.id, label: warehouse.name, searchText: warehouse.code }))} required /></div>
-            <div className="md:col-span-1 xl:col-span-2"><label htmlFor="check-description" className="form-label">Ghi chú kiểm kê</label><input id="check-description" value={description} onChange={event => setDescription(event.target.value)} placeholder="Lý do hoặc ghi chú..." className="form-control" /></div>
+            <div className="md:col-span-1 xl:col-span-2"><label htmlFor="check-reason" className="form-label">Lý do kiểm kê</label><SearchableSelect id="check-reason" label="Lý do kiểm kê" value={reason} onChange={value => { if (value === reason) return; setReason(value === 'DAMAGE' ? 'DAMAGE' : 'ROUTINE'); setCheckDetails(lines => lines.map(line => ({ ...line, actual_quantity: 0 }))); }} options={[{ value: 'ROUTINE', label: 'Kiểm kê thường xuyên' }, { value: 'DAMAGE', label: 'Kiểm kê hàng lỗi' }]} required /></div>
           </div>
 
           <section className="border-t border-slate-200 pt-4">
             <div className="mb-2 flex flex-wrap items-center justify-between gap-3">
-              <h3 className="font-bold text-slate-900">Bảng đối chiếu tồn kho</h3>
+              <h3 className="font-bold text-slate-900">{damage ? 'Hàng chuyển sang vị trí cách ly' : 'Bảng đối chiếu tồn kho'}</h3>
               <Button variant="secondary" size="sm" onClick={addLine}><Plus className="size-4" />Thêm sản phẩm</Button>
             </div>
 
@@ -224,8 +231,8 @@ export default function CreateInventoryCheckPage() {
                     <div className="min-w-0"><label htmlFor={`check-item-${index}`} className="form-label !mb-1 !text-[11px] !leading-4">Sản phẩm<RequiredMark /></label><SearchableSelect id={`check-item-${index}`} label={`Sản phẩm dòng ${index + 1}`} value={line.item_id} onChange={value => changeLine(index, 'item_id', Number(value))} options={items.map(item => ({ value: item.id, label: `${item.code} - ${item.name}` }))} className="!min-h-8 !px-2 !text-xs" required /></div>
                     <div className="min-w-0"><label htmlFor={`check-bin-${index}`} className="form-label !mb-1 !text-[11px] !leading-4">Vị trí (Bin)<RequiredMark /></label><SearchableSelect id={`check-bin-${index}`} label={`Vị trí dòng ${index + 1}`} value={line.bin_id} onChange={value => changeLine(index, 'bin_id', Number(value))} options={bins.filter(bin => bin.warehouse_id === warehouseId).map(bin => ({ value: bin.id, label: `BIN-${bin.location_id}: ${bin.description}` }))} className="!min-h-8 !px-2 !text-xs" searchPlaceholder="Tìm theo mã hoặc mô tả vị trí..." required /></div>
                     <div><span className="form-label !mb-1 !text-[11px] !leading-4">Tồn sổ sách</span><output className="flex min-h-8 items-center justify-center rounded-lg border border-slate-200 bg-white px-2 text-xs font-bold tabular-nums text-slate-800">{bookQuantity.toLocaleString('vi-VN')}</output></div>
-                    <div><label htmlFor={`check-actual-${index}`} className="form-label whitespace-nowrap !mb-1 !text-[11px] !leading-4">Tồn thực tế<RequiredMark /></label><input id={`check-actual-${index}`} type="number" min="0" value={line.actual_quantity} onFocus={event => event.currentTarget.select()} onChange={event => changeLine(index, 'actual_quantity', Number(event.target.value))} className="form-control !min-h-8 !px-2 text-center !text-xs font-bold !text-blue-700" required /></div>
-                    <div><span className="form-label !mb-1 !text-[11px] !leading-4">Chênh lệch</span><output className={`flex min-h-8 items-center justify-center rounded-lg border px-2 text-xs font-bold tabular-nums ${difference > 0 ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : difference < 0 ? 'border-rose-200 bg-rose-50 text-rose-700' : 'border-slate-200 bg-white text-slate-500'}`}>{difference > 0 ? '+' : ''}{difference.toLocaleString('vi-VN')}</output></div>
+                    <div><label htmlFor={`check-actual-${index}`} className="form-label whitespace-nowrap !mb-1 !text-[11px] !leading-4">{damage ? 'Lượng lỗi' : 'Tồn thực tế'}<RequiredMark /></label><input id={`check-actual-${index}`} type="number" min={damage ? 0.01 : 0} step={damage ? 0.01 : undefined} value={line.actual_quantity} onFocus={event => event.currentTarget.select()} onChange={event => changeLine(index, 'actual_quantity', Number(event.target.value))} className="form-control !min-h-8 !px-2 text-center !text-xs font-bold !text-blue-700" required /></div>
+                    <div><span className="form-label !mb-1 !text-[11px] !leading-4">{damage ? 'Còn tại nguồn' : 'Chênh lệch'}</span><output className={`flex min-h-8 items-center justify-center rounded-lg border px-2 text-xs font-bold tabular-nums ${damage ? difference > 0 ? 'border-rose-200 bg-rose-50 text-rose-700' : 'border-slate-200 bg-white text-slate-600' : difference > 0 ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : difference < 0 ? 'border-rose-200 bg-rose-50 text-rose-700' : 'border-slate-200 bg-white text-slate-500'}`}>{!damage && difference > 0 ? '+' : ''}{(damage ? -difference : difference).toLocaleString('vi-VN')}</output></div>
                     <div className="flex justify-end sm:col-span-2 xl:col-span-1"><button type="button" aria-label={`Xóa dòng kiểm kê số ${index + 1}`} disabled={checkDetails.length === 1} onClick={() => setCheckDetails(previous => previous.filter((_, lineIndex) => lineIndex !== index))} className="inline-flex size-8 items-center justify-center rounded-lg text-rose-500 hover:bg-rose-50 hover:text-rose-700 disabled:cursor-not-allowed disabled:opacity-30"><Trash2 className="size-4" /></button></div>
                   </div>
                 );

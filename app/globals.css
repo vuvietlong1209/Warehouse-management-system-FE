@@ -954,19 +954,20 @@ body {
 
 .document-list-page .document-table { min-width: 1200px; }
 .document-list-page .document-table th { white-space: nowrap; }
-.managed-documents > .table-container .document-table tbody td { padding-top: 0.3125rem; padding-bottom: 0.3125rem; }
 .document-processing-dialog .operation-table { min-width: 900px; }
 .document-processing-dialog .operation-table :is(th, td) { padding: 0.625rem 0.75rem; }
 .document-processing-dialog .operation-table th { white-space: nowrap; }
 .managed-documents > .table-container .document-table { min-width: 1120px; }
-.managed-documents > .table-container { flex: 0 1 auto; }
 .managed-documents { gap: 0.5rem; }
-.managed-documents > .catalog-pagination { margin-top: auto; }
 .managed-documents > .table-container .document-table thead th {
   height: 40px; padding: 0.5rem 0.75rem;
 }
-.managed-documents > .table-container .document-table tbody td { padding-left: 0.75rem; padding-right: 0.75rem; }
-.managed-documents > .table-container > .data-scroll + div { padding-top: 0.375rem; padding-bottom: 0.375rem; }
+.managed-documents > .table-container .document-table tbody td { padding: 0.25rem 0.75rem; }
+.managed-documents > .table-container > .data-scroll + div {
+  margin-top: auto;
+  padding-top: 0.375rem;
+  padding-bottom: 0.375rem;
+}
 .document-processing-dialog .overview-table { min-width: 1080px; }
 .document-payment-fields { display: grid; grid-template-columns: minmax(170px, 1fr) minmax(180px, 1.1fr) minmax(160px, 1fr) minmax(200px, 1.2fr); align-items: start; gap: 0.75rem; }
 .document-switch-tabs { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; flex-shrink: 0; min-width: 0; padding: 0.625rem 1rem; border-bottom: 1px solid #e2e8f0; background: #f8fafc; }
@@ -999,6 +1000,8 @@ body {
 .document-child-dialog .document-table { min-width: 640px; }
 .document-child-dialog .printable-area table { min-width: 0; }
 .document-child-dialog .document-table :is(th, td) { padding: 0.625rem; }
+.document-reservation-dialog .document-table { min-width: 860px; }
+.document-reservation-dialog .document-table :is(th, td) { padding: 0.5rem; }
 .forecast-history-dialog .document-table { min-width: 1050px; }
 .forecast-history-dialog .document-table :is(th, td):last-child { position: static; right: auto; box-shadow: none; }
 .document-initial-dialog, .document-movement-dialog { max-width: 1320px; max-height: calc(100dvh - 24px); }
@@ -1114,7 +1117,7 @@ body {
 
 /* Proposal tables must not inherit the document list's width or pinned action column. */
 .proposal-dialog .issue-availability-table { min-width: 940px; }
-.proposal-dialog .replenishment-table { min-width: 1040px; }
+.proposal-dialog .replenishment-table { min-width: 1180px; }
 .proposal-dialog .proposal-table th { white-space: normal; }
 .proposal-dialog .proposal-table :is(th, td):last-child {
   right: auto;

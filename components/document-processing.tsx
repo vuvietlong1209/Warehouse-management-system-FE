@@ -7,9 +7,11 @@ import { SearchableSelect } from '@/components/searchable-select';
 import { ReceiptPrint, IssuePrint } from '@/components/voucher-print';
 import { DocumentEditForm } from '@/components/document-edit-form';
 import { DocumentModal } from '@/components/document-modal';
+import { ExistingReservationDialog } from '@/components/document-reservation-dialog';
 import { DocumentOverview } from '@/components/document-overview';
 import { DocumentOperationEditor, type OperationTab } from '@/components/document-operation-editor';
 import { DocumentOperationDetail } from '@/components/document-operation-detail';
+import { OperationStatus } from '@/components/document-operation-status';
 import { matchesDocumentSearch } from '@/components/document-filters';
 import { useSecurityConfirmation } from '@/components/security-payment-confirm';
 import { useFeedback } from '@/context/FeedbackContext';
@@ -18,9 +20,6 @@ import { documentApi, documentPath, fmt, stateLabel, paymentPurposeLabel, type D
 import type { GoodsReceipt, GoodsIssue } from '@/types/warehouse';
 
 type Tab = 'view' | OperationTab;
-export function OperationStatus({ value }: { value: string }) {
-  return <span className={`document-status ${['Completed','Confirmed'].includes(value) ? 'text-emerald-700' : ['Pending','Draft'].includes(value) ? 'text-amber-700' : value === 'Active' ? 'text-blue-700' : 'text-slate-600'}`}>{stateLabel[value] || value}</span>;
-}
 function OperationRows({ rows, payment, selected, onSelect, busy, onView, onEdit, onDelete, readOnly = false }: {
   rows: Operation[]; payment: boolean; selected: number[]; onSelect: (ids: number[]) => void; busy: boolean;
   onView: (row: Operation) => void; onEdit: (row: Operation) => void; onDelete: (row: Operation) => void; readOnly?: boolean;
@@ -32,7 +31,7 @@ function OperationRows({ rows, payment, selected, onSelect, busy, onView, onEdit
   </table></WholeRowViewport></div>;
 }
 
-export function DocumentProcessingDialog({ kind, id, onClose, onChanged }: { kind: DocumentKind; id: number; onClose: () => void; onChanged: () => void | Promise<void> }) {
+export function DocumentProcessingDialog({ kind, id, onClose }: { kind: DocumentKind; id: number; onClose: () => void }) {
   const receipt = kind === 'receipt', path = documentPath(kind), label = receipt ? 'nhập' : 'xuất';
   const { notify, confirmAction, requestText, showAlert } = useFeedback();
   const { refreshAll, costingMethod } = useWarehouse();
@@ -40,6 +39,7 @@ export function DocumentProcessingDialog({ kind, id, onClose, onChanged }: { kin
   const [doc, setDoc] = useState<ManagedDocument | null>(null), [tab, setTab] = useState<Tab>('view');
   const [selections, setSelections] = useState<Partial<Record<Tab, number[]>>>({});
   const [busy, setBusy] = useState(false), [error, setError] = useState(''), [form, setForm] = useState<OperationTab | 'edit' | null>(null);
+  const [reservationOpen, setReservationOpen] = useState(false);
   const [view, setView] = useState<{ row: Operation; data?: any } | null>(null), [printing, setPrinting] = useState(false), [printDoc, setPrintDoc] = useState<any>(null);
   const [editing, setEditing] = useState<{ row: Operation; root: ManagedDocument; movement?: MovementDetail } | null>(null);
   const [filters, setFilters] = useState<Partial<Record<Tab, { search: string; from: string; to: string }>>>({});
@@ -55,7 +55,7 @@ export function DocumentProcessingDialog({ kind, id, onClose, onChanged }: { kin
   useEffect(() => { mounted.current = true; setError(''); void reload().catch(e => mounted.current && setError(e.message)); return () => { mounted.current = false; version.current++; }; }, [reload]);
   const run = async (action: () => Promise<void>, propagate = false, removed = false) => {
     if (active.current) return; active.current = true; setBusy(true); setError('');
-    try { await action(); if (!removed) await reload(); await refreshAll(); await onChanged(); if (removed) onClose(); }
+    try { await action(); await Promise.all([removed ? undefined : reload(), refreshAll()]); if (removed) onClose(); }
     catch (e) { if (propagate) throw e; setError((e as Error).message); }
     finally { active.current = false; if (mounted.current) setBusy(false); }
   };
@@ -102,10 +102,6 @@ export function DocumentProcessingDialog({ kind, id, onClose, onChanged }: { kin
     if (!doc || !await confirmAction({ title: 'Xác nhận hoàn thành đơn?', message: `Hoàn tất ${doc.code}. Đơn sẽ chỉ cho phép xem và in.`, confirmLabel: 'Hoàn thành đơn' })) return;
     await run(async () => { await documentApi(`${path}/${id}/complete`, 'POST', { confirm_complete: true }); setTab('view'); });
   };
-  const reserve = async () => {
-    if(!doc||receipt||doc.lifecycle_status!=='Draft'||!await confirmAction({title:'Xác nhận giữ chỗ?',message:`Giữ chỗ ${fmt(doc.remaining_quantity)} đơn vị còn phải xuất của đơn ${doc.code}.`,confirmLabel:'Giữ chỗ'}))return;
-    await run(async()=>{await documentApi(`${path}/${id}/reserve`,'POST',{confirm_reserve:true});notify({tone:'success',title:'Đã giữ chỗ',message:'Đơn đã chuyển sang Đang thực hiện.'});});
-  };
   const removeRoot = async () => {
     if (!doc) return;
     if (!doc.can_delete) { showAlert({ title: 'Không thể xóa đơn', message: 'Đơn đã có giao dịch hoặc thanh toán được xác nhận, hoặc đã hoàn thành.', tone: 'warning' }); return; }
@@ -115,17 +111,17 @@ export function DocumentProcessingDialog({ kind, id, onClose, onChanged }: { kin
   const tabs: { id: Tab; label: string }[] = [{ id: 'view', label: 'Xem' }, { id: 'movement', label: `Các lần ${label} kho` }, { id: 'payment', label: 'Thanh toán' }];
   const createLabel = tab === 'payment' ? 'Tạo thanh toán' : `Ghi nhận lần ${label}`;
   const exhausted = !receipt && tab === 'movement' && !!doc && !doc.items.some(d => d.recordable_quantity > 0);
-  const overlay = !!form || !!view || printing || securityOpen;
+  const overlay = !!form || !!view || printing || securityOpen || reservationOpen;
   const editorDoc = editing?.root || doc;
   const closeForm = () => { setForm(null); setEditing(null); };
   return <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-3 backdrop-blur-xs">
     <section ref={node => { if (node) node.inert = overlay; }} aria-hidden={overlay || undefined} role="dialog" aria-modal="true" aria-label={`Xử lý đơn ${doc?.code || ''}`} className="ui-dialog document-processing-dialog flex h-[90dvh] max-h-[900px] w-full max-w-[1360px] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl">
       <header className="flex shrink-0 items-center justify-between gap-3 border-b px-4 py-2.5"><div className="min-w-0"><h2 className="text-base font-bold text-slate-900">{`Xử lý đơn ${doc?.code || ''}`}</h2>{doc && <p className="mt-1 text-xs text-slate-700">{doc.warehouse_name} · {doc.partner_name} · <OperationStatus value={doc.lifecycle_status} /></p>}</div><div className="flex shrink-0 items-center gap-2">
-        {doc && !receipt && doc.lifecycle_status==='Draft' && <Button size="sm" disabled={busy} onClick={reserve}><PackageCheck className="size-3.5" />Giữ chỗ</Button>}
+        {doc && !receipt && !readOnly && doc.remaining_quantity > 0 && <Button size="sm" disabled={busy} onClick={() => setReservationOpen(true)}><PackageCheck className="size-3.5" />{doc.lifecycle_status === 'Draft' ? 'Giữ chỗ' : 'Điều chỉnh giữ chỗ'}</Button>}
         {doc && <Button size="sm" variant="secondary" disabled={busy} onClick={() => { setPrintDoc(null); setPrinting(true); }}><Printer className="size-3.5" />In phiếu</Button>}
         <IconButton label="Đóng xử lý đơn" disabled={busy} onClick={onClose}><X className="size-5" /></IconButton></div></header>
       <nav className="document-switch-tabs" aria-label="Nội dung xử lý đơn"><div role="tablist" className="flex min-w-0 items-center gap-2 overflow-x-auto">{tabs.map(item => <button role="tab" aria-selected={tab === item.id} aria-controls={`document-panel-${item.id}`} key={item.id} disabled={busy} onClick={() => setTab(item.id)} className={`document-switch-tab ${tab === item.id ? 'is-active' : ''}`}>{item.label}</button>)}</div>
-        {doc && !readOnly && tab !== 'view' && <div className="ml-auto flex shrink-0 items-center gap-2 pl-2"><span title={exhausted ? 'Không còn lượng xuất có thể ghi nhận.' : undefined}><Button size="sm" disabled={busy || exhausted} onClick={() => setForm(tab as OperationTab)}><Plus className="size-3.5" />{createLabel}</Button></span></div>}
+        {doc && !readOnly && tab !== 'view' && <div className="ml-auto flex shrink-0 items-center gap-2 pl-2"><span title={exhausted ? 'Không còn lượng xuất có thể ghi nhận. Kiểm tra lượng đã giữ và các lần đang chờ.' : undefined}><Button size="sm" disabled={busy || exhausted} onClick={() => setForm(tab as OperationTab)}><Plus className="size-3.5" />{createLabel}</Button></span></div>}
       </nav>
       {error && <div role="alert" className="max-h-28 shrink-0 overflow-auto whitespace-pre-line border-b border-rose-100 bg-rose-50 px-5 py-2 text-sm text-rose-800">{error}</div>}
       {!doc && !error && <p className="p-6">Đang tải đơn…</p>}
@@ -143,6 +139,12 @@ export function DocumentProcessingDialog({ kind, id, onClose, onChanged }: { kin
           <span title={doc.completion_reason || undefined}><Button size="sm" disabled={busy || !!doc.completion_reason} onClick={complete}>Hoàn thành đơn</Button></span></>}
       </footer>}
     </section>
+    {reservationOpen && doc && <ExistingReservationDialog url={`${path}/${id}/reserve`} code={doc.code} busy={busy}
+      onClose={() => setReservationOpen(false)} onSave={body => run(async () => {
+        const result = await documentApi<{ reserved_quantity: number }>(`${path}/${id}/reserve`, 'POST', body);
+        setReservationOpen(false);
+        notify({ tone: 'success', title: 'Đã cập nhật giữ chỗ', message: `Đang giữ ${fmt(result.reserved_quantity)} đơn vị.` });
+      }, true)} />}
     {form && editorDoc && <DocumentModal title={form === 'edit' ? 'Điều chỉnh đơn' : editing ? `Chỉnh sửa ${editing.row.code}` : createLabel} onClose={closeForm} busy={busy} wide={form === 'movement' || form === 'edit'} className={form === 'movement' ? 'document-movement-dialog document-compact-movement-dialog' : ''}>
       {form === 'edit' ? <DocumentEditForm kind={kind} doc={editorDoc} busy={busy} onCancel={closeForm} onSave={body => run(async () => { await documentApi(`${path}/${id}`, 'PUT', body); closeForm(); notify({ tone: 'success', title: 'Đã cập nhật đơn' }); }, true)} />
         : <DocumentOperationEditor kind={kind} doc={editorDoc} tab={form} movement={editing?.movement} payment={form === 'payment' ? editing?.row : undefined} busy={busy} onCancel={closeForm} onSave={body => run(async () => { await documentApi(editing ? `/api/document-operations/${form === 'payment' ? 'payments' : 'movements'}/${editing.row.id}` : `${path}/${id}/${form === 'payment' ? 'payments' : 'movements'}`, editing ? 'PUT' : 'POST', body); closeForm(); notify({ tone: 'success', title: editing ? 'Đã cập nhật lần chờ xác nhận' : 'Đã lưu lần chờ xác nhận' }); }, true)} />}

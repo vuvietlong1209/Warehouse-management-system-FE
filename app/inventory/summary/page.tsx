@@ -29,6 +29,8 @@ export default function InventorySummaryPage() {
   const [selectedDocument, setViewingDocument] = useState<{ type: 'Nhập' | 'Xuất' | 'Kiểm kê'; data: GoodsReceipt | GoodsIssue | InventoryCheck } | null>(null);
   const [stockValuations, setStockValuations] = useState<StockValuations>({ warehouseId: 'ALL', loading: true, byItem: {}, error: null });
   const currentValuations = stockValuations.warehouseId === selectedWarehouseId ? stockValuations : null;
+  const quarantineWarehouseId = warehouses.find(warehouse => warehouse.is_quarantine)?.id;
+  const viewingQuarantine = quarantineWarehouseId !== undefined && selectedWarehouseId === quarantineWarehouseId;
   const heldQuantities = useMemo(() => new Map(items.map(item => {
     let holds: { bin_id: number; quantity: number }[] = [];
     try { holds = typeof item.reserved_bins === 'string' ? JSON.parse(item.reserved_bins) : item.reserved_bins || []; } catch { /* No client-written reservation data. */ }
@@ -88,9 +90,9 @@ export default function InventorySummaryPage() {
     return inventoryRows.filter(row => {
       const matchesSearch = !q || row.item.code.toLowerCase().includes(q) ||
                             row.item.name.toLowerCase().includes(q);
-      return matchesSearch;
+      return matchesSearch && (!viewingQuarantine || row.stock > 0);
     });
-  }, [inventoryRows, search]);
+  }, [inventoryRows, search, viewingQuarantine]);
 
   const totalPages = Math.max(1, Math.ceil(filteredRows.length / pageSize));
   const currentPage = Math.min(page, totalPages);
@@ -272,7 +274,9 @@ export default function InventorySummaryPage() {
                 const unitValue = valuation?.endingQuantity ? valuation.endingValue / valuation.endingQuantity : 0;
                 const latestPrice = latestPurchasePrices.get(row.item.id)?.price;
                 const held = heldQuantities.get(row.item.id) || 0;
-                const available = Math.max(0, row.stock - held);
+                const quarantined = selectedWarehouseId === 'ALL' && quarantineWarehouseId !== undefined
+                  ? getItemStock(row.item.id, undefined, quarantineWarehouseId) : 0;
+                const available = viewingQuarantine ? 0 : Math.max(0, row.stock - held - quarantined);
                 return (
                 <tr key={row.item.id} className="table-row">
                   <td className="stt-column py-2.5 px-2 tabular-nums">{(currentPage - 1) * pageSize + index + 1}</td>
@@ -448,7 +452,7 @@ export default function InventorySummaryPage() {
             ? ({ Pending: 'Chờ duyệt', Confirmed: 'Đã xác nhận', Rejected: 'Đã từ chối' }[(document as GoodsReceipt).receipt_status])
             : ({ Pending: 'Chờ duyệt', Confirmed: 'Đã hoàn tất', Rejected: 'Đã từ chối' }[(document as GoodsIssue).issue_status]);
         const detailRows = isCheck
-          ? (document as InventoryCheck).details.map(detail => ({ code: detail.item_code, name: detail.item_name, bin: detail.bin_description, quantity: detail.actual_quantity, note: `Sổ sách: ${detail.book_quantity.toLocaleString('vi-VN')} · Chênh lệch: ${detail.discrepancy.toLocaleString('vi-VN')}` }))
+          ? (document as InventoryCheck).details.map(detail => ({ code: detail.item_code, name: detail.item_name, bin: detail.bin_description, quantity: detail.actual_quantity, note: (document as InventoryCheck).check_reason === 'DAMAGE' ? 'Hàng lỗi · Kho hàng lỗi' : `Sổ sách: ${detail.book_quantity.toLocaleString('vi-VN')} · Chênh lệch: ${detail.discrepancy.toLocaleString('vi-VN')}` }))
           : (document as GoodsReceipt | GoodsIssue).items.map(detail => ({ code: detail.item_code, name: detail.item_name, bin: detail.bin_description, quantity: detail.quantity_ordered, note: `Đơn giá: ${detail.unit_price.toLocaleString('vi-VN')} đ` }));
         return <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
           <div role="dialog" aria-modal="true" aria-labelledby="stock-document-detail-title" className="ui-dialog flex max-h-[86vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl">

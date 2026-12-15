@@ -2,6 +2,7 @@
 import { useState } from 'react';
 import { BadgeCheck, Save } from 'lucide-react';
 import { DocumentModal } from '@/components/document-modal';
+import { ReservationDialog, type ReservationLine } from '@/components/document-reservation-dialog';
 import { Button } from '@/components/ui';
 import { DocumentProductLines } from '@/components/document-product-lines';
 import { ShortDateField } from '@/components/short-date-field';
@@ -13,9 +14,10 @@ export type InitialDocument = {
   code: string; order_date: string; warehouse_id: number; partner_id: number; description: string; request_key: string;
   items: { item_id: number; bin_id: number; quantity_ordered: number; unit_price: number }[];
 };
-export function DocumentInitialDialog({ kind, value, names, busy, onClose, onSave }: {
+export function DocumentInitialDialog({ kind, value, names, busy, availableToReserve, onClose, onSave }: {
   kind: DocumentKind; value: InitialDocument; names: { warehouse: string; partner: string; items: { code: string; name: string; bin: string; unit: string }[] };
-  busy: boolean; onClose: () => void; onSave: (body: InitialDocument & Record<string, unknown>, approve: boolean) => Promise<void>;
+  busy: boolean; availableToReserve?: (itemId: number, binId: number) => number;
+  onClose: () => void; onSave: (body: InitialDocument & Record<string, unknown>, approve: boolean) => Promise<void>;
 }) {
   const receipt = kind === 'receipt', label = receipt ? 'nhập' : 'xuất';
   const total = value.items.reduce((sum, line) => sum + line.quantity_ordered * line.unit_price, 0);
@@ -23,15 +25,29 @@ export function DocumentInitialDialog({ kind, value, names, busy, onClose, onSav
   const [lines, setLines] = useState(value.items.map(line => ({ ...line, first_quantity: line.quantity_ordered, first_bonus: 0 })));
   const [amount, setAmount] = useState(total), [method, setMethod] = useState('Chuyển khoản'), [purpose, setPurpose] = useState('PAYMENT');
   const [note, setNote] = useState(''), [error, setError] = useState('');
+  const [reservationRows, setReservationRows] = useState<ReservationLine[] | null>(null);
   const { confirmSecurity, securityConfirmation, securityOpen } = useSecurityConfirmation();
-  return <><DocumentModal title={`Lưu và thanh toán · ${value.code}`} busy={busy} inactive={securityOpen} onClose={onClose} wide className="document-initial-dialog">
+  const save = async (approve: boolean, reservationItems?: { item_id: number; bin_id: number; quantity: number }[]) => {
+    const securityAction = approve && amount > 0 && purpose === 'SECURITY' ? await confirmSecurity(amount) : undefined;
+    if (securityAction === null) return;
+    await onSave({ ...value, first_date: date, items: lines, ...(reservationItems ? { reservation_items: reservationItems } : {}),
+      initial_payment: { amount, payment_date: paymentDate, method, note, purpose, ...(securityAction ? { security_action: securityAction } : {}) } }, approve);
+  };
+  return <><DocumentModal title={`Lưu và thanh toán · ${value.code}`} busy={busy} inactive={securityOpen || !!reservationRows} onClose={onClose} wide className="document-initial-dialog">
     <form className="document-initial-form" onSubmit={async e => {
       e.preventDefault(); setError('');
       if (!lines.some(line => line.first_quantity + line.first_bonus > 0) && amount <= 0) { setError('Nhập lượng thực hiện hoặc số tiền thanh toán. Nếu chưa phát sinh, chọn Lưu đơn ở màn hình lập đơn.'); return; }
       const approve = ((e.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null)?.value === 'approve';
-      const securityAction = approve && amount > 0 && purpose === 'SECURITY' ? await confirmSecurity(amount) : undefined;
-      if (securityAction === null) return;
-      try { await onSave({ ...value, first_date: date, items: lines, initial_payment: { amount, payment_date: paymentDate, method, note, purpose, ...(securityAction ? { security_action: securityAction } : {}) } }, approve); }
+      if (approve && !receipt && availableToReserve) {
+        setReservationRows(lines.map((line, index) => ({ detail_id: index + 1, item_id: line.item_id, bin_id: line.bin_id,
+          item_code: names.items[index].code, item_name: names.items[index].name, unit: names.items[index].unit,
+          bin_description: names.items[index].bin, quantity_ordered: line.quantity_ordered,
+          remaining_quantity: line.quantity_ordered, reserved_quantity: 0,
+          max_reservable_quantity: Math.max(0, Math.min(line.quantity_ordered, availableToReserve(line.item_id, line.bin_id))),
+          minimum: line.first_quantity })));
+        return;
+      }
+      try { await save(approve); }
       catch (e) { setError((e as Error).message); }
     }}>
       <fieldset disabled={busy} className="document-initial-fields">
@@ -60,5 +76,12 @@ export function DocumentInitialDialog({ kind, value, names, busy, onClose, onSav
       {error && <p role="alert" className="initial-form-error">{error}</p>}
       <footer className="initial-form-footer"><p className="initial-footer-total">Giá trị đơn: <strong>{fmt(total)} ₫</strong></p><div className="initial-footer-actions"><Button variant="secondary" disabled={busy} onClick={onClose}>Hủy</Button><Button type="submit" value="save" disabled={busy}><Save className="size-4" />Lưu</Button><Button type="submit" value="approve" variant="success" disabled={busy}><BadgeCheck className="size-4" />{receipt?'Lưu và duyệt':'Giữ chỗ và duyệt'}</Button></div></footer>
     </form>
-  </DocumentModal>{securityConfirmation}</>;
+  </DocumentModal>
+  {reservationRows && <ReservationDialog title={`Giữ chỗ · ${value.code}`} rows={reservationRows} busy={busy}
+    onClose={() => setReservationRows(null)} onSave={async selected => {
+      setReservationRows(null);
+      try { await save(true, selected.map(({ item_id, bin_id, quantity }) => ({ item_id, bin_id, quantity }))); }
+      catch (e) { setError((e as Error).message); }
+    }} />}
+  {securityConfirmation}</>;
 }

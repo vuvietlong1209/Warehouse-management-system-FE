@@ -52,6 +52,7 @@ export const Sidebar: React.FC = () => {
   ) => (
     <Link
       href={path}
+      prefetch={path.startsWith('/documents/') ? true : undefined}
       title={collapsed ? label : undefined}
       aria-label={collapsed ? label : undefined}
       className={cn(

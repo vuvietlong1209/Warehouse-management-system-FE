@@ -9,12 +9,13 @@ import type { BulkDocumentRejection, BulkDocumentResult } from '@/components/doc
 
 // Base API URL — dùng Next.js rewrites nên chỉ cần /api/
 const API = '/api';
-const CACHE_VERSION = 8; // Includes current per-bin reservation quantities.
+const CACHE_VERSION = 9; // Includes internal stock postings and quarantine catalog records.
 const CACHE_TTL_MS = 5 * 60 * 1000;
 const DATA_CHANGE_KEY = 'ewarehouse_data_changed';
 type DocumentCreationOptions = { deferSync?: boolean };
 export type ItemImportResult = { inserted: number; failed: number; errors: { row: number; code: string; message: string }[] };
 let bootstrapCacheEpoch = 0;
+let bootstrapCacheWriteVersion = 0;
 
 export type CatalogEntity = 'item' | 'bin' | 'warehouse' | 'partner' | 'user' | 'unit';
 export type CatalogDeactivationImpact = {
@@ -66,11 +67,13 @@ async function runBulkDocumentAction(
   ids: number[],
   endpoint: (id: number) => string,
   body: Record<string, unknown> | ((id: number) => Record<string, unknown>),
+  onSuccess?: (response: { transferred?: boolean }) => void,
 ): Promise<BulkDocumentResult> {
   const result: BulkDocumentResult = { succeeded: [], failed: [] };
   for (const id of ids) {
     try {
-      await apiFetch(endpoint(id), { method: 'PATCH', body: JSON.stringify(typeof body === 'function' ? body(id) : body) });
+      const response = await apiFetch(endpoint(id), { method: 'PATCH', body: JSON.stringify(typeof body === 'function' ? body(id) : body) });
+      onSuccess?.(response);
       result.succeeded.push(id);
     } catch (error) {
       result.failed.push({ id, message: error instanceof Error ? error.message : 'Không thể xử lý phiếu', ...((error as Error & { code?: string }).code ? { code: (error as Error & { code?: string }).code } : {}) });
@@ -169,10 +172,9 @@ function invalidateBootstrapCache() {
 
 function persistBootstrapCache(data: unknown) {
   const epoch = bootstrapCacheEpoch;
-  // Defer serialization until the current interaction has painted. This keeps a large
-  // bootstrap snapshot from blocking navigation or the completion feedback of an action.
-  window.setTimeout(() => {
-    if (epoch !== bootstrapCacheEpoch) return;
+  const version = ++bootstrapCacheWriteVersion;
+  const write = () => {
+    if (epoch !== bootstrapCacheEpoch || version !== bootstrapCacheWriteVersion) return;
     try {
       window.localStorage.setItem(CACHE_KEY, JSON.stringify({
         version: CACHE_VERSION,
@@ -182,7 +184,12 @@ function persistBootstrapCache(data: unknown) {
     } catch (storageErr) {
       console.warn('Không thể ghi cache localStorage:', storageErr);
     }
-  }, 0);
+  };
+  if (typeof window.requestIdleCallback === 'function') {
+    window.requestIdleCallback(write, { timeout: 2000 });
+  } else {
+    window.setTimeout(write, 150);
+  }
 }
 
 function upsertDocuments<T extends { id: number }>(current: T[], incoming: T[]) {
@@ -265,13 +272,13 @@ export const WarehouseProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           ] = await Promise.all([
             apiFetch(`${API}/items`),
             apiFetch(`${API}/bins`),
-            apiFetch(`${API}/warehouses`),
+            apiFetch(`${API}/warehouses?include_quarantine=1`),
             apiFetch(`${API}/partners`),
             apiFetch(`${API}/users`),
             apiFetch(`${API}/roles`),
             apiFetch(`${API}/base-units`),
-            apiFetch(`${API}/goods-receipts/postings`),
-            apiFetch(`${API}/goods-issues/postings`),
+            apiFetch(`${API}/goods-receipts/postings?include_internal=1`),
+            apiFetch(`${API}/goods-issues/postings?include_internal=1`),
             apiFetch(`${API}/inventory-checks`),
           ]);
 
@@ -476,16 +483,24 @@ export const WarehouseProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   }, [stockByItemMap, stockByItemBinMap, stockByItemWarehouseMap]);
 
   // ─── Get chronological movement history for item ───
+  const quarantineWarehouseId = warehouses.find(warehouse => warehouse.is_quarantine)?.id;
+  const quarantineBinIds = useMemo(() => new Set(goodsReceipts.filter(row => row.internal_transfer)
+    .flatMap(row => row.items.map(line => line.bin_id))), [goodsReceipts]);
   const getItemAvailableStock = useCallback((itemId: number, binId?: number, warehouseId?: number): number => {
+    if ((warehouseId !== undefined && warehouseId === quarantineWarehouseId) || (binId && quarantineBinIds.has(binId))) return 0;
     const raw = items.find(item => item.id === itemId)?.reserved_bins;
     let held: { bin_id: number; quantity: number }[] = [];
     try { held = typeof raw === 'string' ? JSON.parse(raw) : raw || []; } catch { return 0; }
     const reserved = held.filter(row => binId ? row.bin_id === binId : warehouseId === undefined || bins.some(bin => bin.id === row.bin_id && bin.warehouse_id === warehouseId))
       .reduce((sum, row) => sum + Number(row.quantity), 0);
-    return Math.max(0, getItemStock(itemId, binId, warehouseId) - reserved);
-  }, [items, bins, getItemStock]);
+    const quarantined = !binId && warehouseId === undefined && quarantineWarehouseId !== undefined
+      ? getItemStock(itemId, undefined, quarantineWarehouseId) : 0;
+    return Math.max(0, getItemStock(itemId, binId, warehouseId) - reserved - quarantined);
+  }, [items, bins, getItemStock, quarantineWarehouseId, quarantineBinIds]);
 
   const getItemHistory = useCallback((itemId: number, warehouseId?: number) => {
+    const checksById = new Map(inventoryChecks.map(check => [check.id, check.code]));
+    const sourceCheckCode = (posting: GoodsIssue | GoodsReceipt) => checksById.get(Number(posting.code.split('-')[1])) || posting.code;
     const movements: {
       date: string;
       type: 'Nhập' | 'Xuất' | 'Kiểm kê';
@@ -504,8 +519,8 @@ export const WarehouseProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           if (pi.item_id === itemId) {
             movements.push({
               date: po.order_date,
-              type: 'Nhập',
-              voucherCode: po.code,
+              type: po.internal_transfer ? 'Kiểm kê' : 'Nhập',
+              voucherCode: po.internal_transfer ? sourceCheckCode(po) : po.code,
               quantity: pi.quantity_ordered,
               unitPrice: Number(pi.unit_price) || 0,
               partnerName: po.partner_name,
@@ -523,9 +538,9 @@ export const WarehouseProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           if (si.item_id === itemId) {
             movements.push({
               date: so.order_date,
-              type: 'Xuất',
-              voucherCode: so.code,
-              quantity: si.quantity_ordered,
+              type: so.internal_transfer ? 'Kiểm kê' : 'Xuất',
+              voucherCode: so.internal_transfer ? sourceCheckCode(so) : so.code,
+              quantity: so.internal_transfer ? -Number(si.quantity_ordered) : si.quantity_ordered,
               partnerName: so.partner_name,
               warehouseName: so.warehouse_name,
               balance: 0,
@@ -709,22 +724,30 @@ export const WarehouseProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const completeInventoryCheck = useCallback(async (id: number, releaseReservations = false) => {
     try {
       const result = await apiFetch(`${API}/inventory-checks/${id}/complete`, { method: 'PATCH', body: JSON.stringify({ release_reservations: releaseReservations }) });
-      await Promise.all([syncInventoryChecks([id]), syncStockItems()]);
+      if (result.transferred) {
+        invalidateBootstrapCache();
+        await refreshAll();
+      } else await Promise.all([syncInventoryChecks([id]), syncStockItems()]);
       return { success: true, message: result.message };
     } catch (err: any) {
       await Promise.all([syncInventoryChecks([id]), syncStockItems()]);
       return { success: false, message: err.message, code: err.code };
     }
-  }, [syncInventoryChecks, syncStockItems]);
+  }, [refreshAll, syncInventoryChecks, syncStockItems]);
 
   const completeMultipleInventoryChecks = useCallback(async (ids: number[], releaseReservations = false) => {
-    const result = await runBulkDocumentAction(ids, id => `${API}/inventory-checks/${id}/complete`, releaseReservations ? { release_reservations: true } : {});
-    await Promise.all([
+    let transferred = false;
+    const result = await runBulkDocumentAction(ids, id => `${API}/inventory-checks/${id}/complete`,
+      releaseReservations ? { release_reservations: true } : {}, response => { transferred ||= Boolean(response?.transferred); });
+    if (transferred) {
+      invalidateBootstrapCache();
+      await refreshAll();
+    } else await Promise.all([
       syncInventoryChecks(result.succeeded),
       result.succeeded.length ? syncStockItems() : Promise.resolve(),
     ]);
     return result;
-  }, [syncInventoryChecks, syncStockItems]);
+  }, [refreshAll, syncInventoryChecks, syncStockItems]);
 
   const cancelMultipleInventoryChecks = useCallback(async (rejections: BulkDocumentRejection[]) => {
     const reasons = new Map(rejections.map(entry => [entry.id, entry.reason]));
@@ -743,7 +766,8 @@ export const WarehouseProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const contextValue = useMemo(() => ({
     items, bins, warehouses, partners, users, roles, units,
-    goodsReceipts, goodsIssues, inventoryChecks,
+    goodsReceipts: goodsReceipts.filter(row => !row.internal_transfer),
+    goodsIssues: goodsIssues.filter(row => !row.internal_transfer), inventoryChecks,
     costingMethod,
     loading, isSyncing, loadError, refreshAll, dataRevision, getCatalogDeactivationImpact, setCatalogStatus,
     addItem, updateItem, deleteItem, importItemsFromExcel,

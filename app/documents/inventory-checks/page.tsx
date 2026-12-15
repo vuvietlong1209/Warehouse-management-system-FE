@@ -56,7 +56,8 @@ export default function InventoryChecksPage() {
   const [fromDate, setFromDate] = useState(businessDateISO);
   const [toDate, setToDate] = useState(businessDateISO);
   const [warehouseId, setWarehouseId] = useState<number>(warehouses[0]?.id || 1);
-  const [description, setDescription] = useState('');
+  const [reason, setReason] = useState<'ROUTINE' | 'DAMAGE'>('ROUTINE');
+  const damage = reason === 'DAMAGE';
 
   // Details lines state
   const [checkDetails, setCheckDetails] = useState<{
@@ -94,7 +95,7 @@ export default function InventoryChecksPage() {
 
     const formattedDetails: InventoryCheckDetail[] = checkDetails.map((line, idx) => {
       const bookQty = getItemStock(line.item_id, line.bin_id);
-      const discrepancy = line.actual_quantity - bookQty;
+      const discrepancy = damage ? 0 : line.actual_quantity - bookQty;
       const itemObj = items.find(i => i.id === line.item_id);
       const binObj = bins.find(b => b.id === line.bin_id);
 
@@ -121,7 +122,8 @@ export default function InventoryChecksPage() {
         to_date: toDate,
         warehouse_id: warehouseId,
         user_id: user!.id,
-        description,
+        description: editingIC?.description || '',
+        check_reason: reason,
         check_status: 'InProgress' as const,
         status: true,
         details: formattedDetails,
@@ -146,7 +148,7 @@ export default function InventoryChecksPage() {
     setFromDate(ic.from_date.slice(0, 10));
     setToDate(ic.to_date.slice(0, 10));
     setWarehouseId(ic.warehouse_id);
-    setDescription(ic.description || '');
+    setReason(ic.check_reason || 'ROUTINE');
     setCheckDetails(ic.details.map(detail => ({
       item_id: detail.item_id,
       bin_id: detail.bin_id,
@@ -158,7 +160,7 @@ export default function InventoryChecksPage() {
   const handleBulkComplete = async (ids: number[]) => {
     const selected = pendingInventoryChecks.filter(check => ids.includes(check.id)).sort((a, b) => a.to_date.localeCompare(b.to_date) || a.id - b.id);
     if (!selected.length || bulkProcessing) return;
-    const accepted = await confirmAction({ title: `Hoàn tất ${selected.length} phiếu kiểm kê?`, message: 'Cập nhật chênh lệch vào tồn kho theo ngày kiểm kê. Phiếu lỗi được bỏ qua và hiển thị lý do.', confirmLabel: 'Hoàn tất phiếu', tone: 'warning' });
+    const accepted = await confirmAction({ title: `Hoàn tất ${selected.length} phiếu kiểm kê?`, message: selected.some(check => check.check_reason === 'DAMAGE') ? 'Hoàn tất kiểm kê theo lý do đã chọn. Hàng lỗi sẽ được chuyển sang kho cách ly.' : 'Cập nhật chênh lệch vào tồn kho theo ngày kiểm kê. Phiếu lỗi được bỏ qua và hiển thị lý do.', confirmLabel: 'Hoàn tất phiếu', tone: 'warning' });
     if (!accepted) return;
     setBulkProcessing(true);
     setBulkResult(null);
@@ -218,7 +220,7 @@ export default function InventoryChecksPage() {
 
         <div className="flex flex-wrap items-center gap-2">
           <button type="button" onClick={() => { setBulkResult(null); setBulkDialogOpen(true); }} className="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-emerald-200 bg-white px-3 text-[13px] font-semibold text-emerald-700 hover:bg-emerald-50"><CheckCircle2 className="size-4" />Xử lý kiểm kê</button>
-          <Link href="/documents/inventory-checks/create" className="inline-flex min-h-9 items-center gap-1.5 rounded-md bg-blue-600 px-3 text-[13px] font-semibold text-white shadow-sm transition-colors hover:bg-blue-700"><Plus className="size-3.5" /><span>Tạo phiếu kiểm kê</span></Link>
+          <Link href="/documents/inventory-checks/create" prefetch className="inline-flex min-h-9 items-center gap-1.5 rounded-md bg-blue-600 px-3 text-[13px] font-semibold text-white shadow-sm transition-colors hover:bg-blue-700"><Plus className="size-3.5" /><span>Tạo phiếu kiểm kê</span></Link>
         </div>
       </div>
 
@@ -376,19 +378,17 @@ export default function InventoryChecksPage() {
                     label="Kho kiểm kê"
                     value={warehouseId}
                     onChange={value => handleWarehouseChange(Number(value))}
-                    options={warehouses.map(w => ({ value: w.id, label: w.name, searchText: w.code }))}
+                    options={warehouses.filter(w => !w.is_quarantine).map(w => ({ value: w.id, label: w.name, searchText: w.code }))}
                     required
                   />
                 </div>
                 <div>
-                  <label htmlFor="ic-description" className="form-label">Ghi chú kiểm kê</label>
-                  <input
-                    id="ic-description"
-                    type="text"
-                    value={description}
-                    onChange={(e) => setDescription(e.target.value)}
-                    placeholder="Lý do hoặc ghi chú..."
-                    className="form-control"
+                  <label htmlFor="ic-reason" className="form-label">Lý do kiểm kê</label>
+                  <SearchableSelect
+                    id="ic-reason" label="Lý do kiểm kê" value={reason}
+                    options={[{ value: 'ROUTINE', label: 'Kiểm kê thường xuyên' }, { value: 'DAMAGE', label: 'Kiểm kê hàng lỗi' }]}
+                    onChange={value => { if (value === reason) return; setReason(value === 'DAMAGE' ? 'DAMAGE' : 'ROUTINE'); setCheckDetails(lines => lines.map(line => ({ ...line, actual_quantity: 0 }))); }}
+                    required
                   />
                 </div>
               </div>
@@ -396,7 +396,7 @@ export default function InventoryChecksPage() {
               {/* Line Items for Inventory Check */}
               <div className="pt-4 border-t border-slate-200">
                 <div className="flex items-center justify-between mb-3">
-                  <h4 className="font-bold text-slate-900 text-sm">Bảng đối chiếu Tồn sổ sách vs Tồn thực tế</h4>
+                  <h4 className="font-bold text-slate-900 text-sm">{damage ? 'Chuyển đến Kho hàng lỗi · Vị trí cách ly' : 'Bảng đối chiếu Tồn sổ sách vs Tồn thực tế'}</h4>
                   <button
                     type="button"
                     onClick={addDetailLine}
@@ -446,10 +446,11 @@ export default function InventoryChecksPage() {
                         </div>
 
                         <div className="col-span-2">
-                          <label htmlFor={`ic-actual-${idx}`} className="form-label">Tồn thực tế<RequiredMark /></label>
+                          <label htmlFor={`ic-actual-${idx}`} className="form-label">{damage ? 'Lượng lỗi' : 'Tồn thực tế'}<RequiredMark /></label>
                           <input
                             id={`ic-actual-${idx}`}
                             type="number"
+                            min={damage ? 0.01 : 0} step={damage ? 0.01 : undefined}
                             value={line.actual_quantity}
                             onChange={(e) => handleDetailChange(idx, 'actual_quantity', Number(e.target.value))}
                             className="form-control !min-h-8 !px-2 !text-xs text-center font-bold text-blue-600"
@@ -463,9 +464,9 @@ export default function InventoryChecksPage() {
                         </div>
 
                         <div className="col-span-12 text-xs font-semibold flex items-center justify-between pt-1 border-t border-slate-200 text-slate-600">
-                          <span>Chênh lệch:</span>
-                          <span className={`font-bold ${diff === 0 ? 'text-slate-500' : diff > 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
-                            {diff > 0 ? `+${diff}` : diff} sản phẩm
+                          <span>{damage ? 'Còn tại nguồn' : 'Chênh lệch'}</span>
+                          <span className={`font-bold ${damage ? (diff > 0 ? 'text-rose-600' : 'text-slate-700') : diff === 0 ? 'text-slate-500' : diff > 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
+                            {damage ? -diff : diff > 0 ? `+${diff}` : diff} sản phẩm
                           </span>
                         </div>
                       </div>
@@ -492,6 +493,7 @@ export default function InventoryChecksPage() {
 
         const totalBook = viewingIC.details.reduce((s, d) => s + d.book_quantity, 0);
         const totalActual = viewingIC.details.reduce((s, d) => s + d.actual_quantity, 0);
+        const viewingDamage = viewingIC.check_reason === 'DAMAGE';
 
         return (
           <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
@@ -525,7 +527,7 @@ export default function InventoryChecksPage() {
                       ĐƠN VỊ: BỘ PHẬN QUẢN LÝ KHO & TỒN KHO
                     </p>
                     <p className="text-xs text-black">
-                      Nhiệm vụ: Kiểm kê thực tế & Đối soát tồn kho định kỳ
+                      Nhiệm vụ: {viewingDamage ? 'Kiểm kê và cách ly hàng lỗi' : 'Kiểm kê thực tế & Đối soát tồn kho định kỳ'}
                     </p>
                   </div>
                   <div className="text-right text-xs">
@@ -559,6 +561,7 @@ export default function InventoryChecksPage() {
                   <p className="pt-0.5">
                     - Đã kiểm kê tại kho: <span className="font-semibold">{viewingIC.warehouse_name}</span> (Địa điểm: 244 Lê Thanh Nghị, Hà Nội)
                   </p>
+                  {viewingDamage && <p>- Nơi chuyển đến: <strong>Kho hàng lỗi · Vị trí cách ly</strong></p>}
                   {viewingIC.description && (
                     <p>- Ghi chú / Mục đích: <span className="italic">{viewingIC.description}</span></p>
                   )}
@@ -574,13 +577,13 @@ export default function InventoryChecksPage() {
                         <th className="border border-black py-2 px-1.5 w-24" rowSpan={2}>Mã số</th>
                         <th className="border border-black py-2 px-1.5 w-16" rowSpan={2}>ĐVT</th>
                         <th className="border border-black py-1 px-1" colSpan={2}>Số lượng theo</th>
-                        <th className="border border-black py-1 px-1" colSpan={2}>Chênh lệch</th>
+                        {!viewingDamage && <th className="border border-black py-1 px-1" colSpan={2}>Chênh lệch</th>}
                       </tr>
                       <tr className="bg-slate-50 font-bold text-[11px]" style={{ backgroundColor: '#f8fafc' }}>
                         <th className="border border-black py-1 px-1.5 w-20">Sổ sách</th>
-                        <th className="border border-black py-1 px-1.5 w-20">Thực tế</th>
-                        <th className="border border-black py-1 px-1.5 w-16 text-emerald-800 font-bold">Thừa (+)</th>
-                        <th className="border border-black py-1 px-1.5 w-16 text-rose-800 font-bold">Thiếu (-)</th>
+                        <th className="border border-black py-1 px-1.5 w-20">{viewingDamage ? 'Hàng lỗi' : 'Thực tế'}</th>
+                        {!viewingDamage && <><th className="border border-black py-1 px-1.5 w-16 text-emerald-800 font-bold">Thừa (+)</th>
+                        <th className="border border-black py-1 px-1.5 w-16 text-rose-800 font-bold">Thiếu (-)</th></>}
                       </tr>
                     </thead>
                     <tbody>
@@ -597,12 +600,12 @@ export default function InventoryChecksPage() {
                             <td className="border border-black py-2 px-1">{unitName}</td>
                             <td className="border border-black py-2 px-1 font-medium">{dt.book_quantity.toLocaleString('vi-VN')}</td>
                             <td className="border border-black py-2 px-1 font-bold">{dt.actual_quantity.toLocaleString('vi-VN')}</td>
-                            <td className="border border-black py-2 px-1 text-emerald-800 font-bold">
+                            {!viewingDamage && <><td className="border border-black py-2 px-1 text-emerald-800 font-bold">
                               {diff > 0 ? `+${diff.toLocaleString('vi-VN')}` : '-'}
                             </td>
                             <td className="border border-black py-2 px-1 text-rose-800 font-bold">
                               {diff < 0 ? Math.abs(diff).toLocaleString('vi-VN') : '-'}
-                            </td>
+                            </td></>}
                           </tr>
                         );
                       })}
@@ -611,12 +614,12 @@ export default function InventoryChecksPage() {
                         <td className="border border-black py-2.5 px-2 text-center" colSpan={4}>Tổng cộng</td>
                         <td className="border border-black py-2.5 px-1 text-center">{totalBook.toLocaleString('vi-VN')}</td>
                         <td className="border border-black py-2.5 px-1 text-center font-bold">{totalActual.toLocaleString('vi-VN')}</td>
-                        <td className="border border-black py-2.5 px-1 text-center text-emerald-800 font-bold">
+                        {!viewingDamage && <><td className="border border-black py-2.5 px-1 text-center text-emerald-800 font-bold">
                           {viewingIC.details.filter(d => d.discrepancy > 0).reduce((s, d) => s + d.discrepancy, 0).toLocaleString('vi-VN')}
                         </td>
                         <td className="border border-black py-2.5 px-1 text-center text-rose-800 font-bold">
                           {Math.abs(viewingIC.details.filter(d => d.discrepancy < 0).reduce((s, d) => s + d.discrepancy, 0)).toLocaleString('vi-VN')}
-                        </td>
+                        </td></>}
                       </tr>
                     </tbody>
                   </table>
@@ -626,7 +629,7 @@ export default function InventoryChecksPage() {
                 <div className="text-xs pt-1 space-y-0.5 text-black">
                   <p className="font-semibold">- Kết luận và kiến nghị xử lý:</p>
                   <p className="italic text-gray-700 pl-4">
-                    Biên bản kiểm kê lập xong hồi 17 giờ 30 cùng ngày. Toàn bộ số lượng vật tư, hàng hóa chênh lệch đã được đối chiếu và cập nhật vào hệ thống quản lý kho.
+                    {viewingDamage ? (viewingIC.check_status === 'Completed' ? 'Hàng lỗi đã được ghi nhận tại Kho hàng lỗi.' : viewingIC.check_status === 'Cancelled' ? 'Phiếu đã hủy.' : 'Hàng lỗi sẽ được chuyển khi hoàn tất phiếu.') : 'Biên bản kiểm kê lập xong hồi 17 giờ 30 cùng ngày. Toàn bộ số lượng vật tư, hàng hóa chênh lệch đã được đối chiếu và cập nhật vào hệ thống quản lý kho.'}
                   </p>
                 </div>
 

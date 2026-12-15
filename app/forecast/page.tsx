@@ -17,7 +17,8 @@ import { useWarehouse } from '@/context/WarehouseContext';
 import { Button, EmptyState, PageHeader, WholeRowViewport, formatDateVN } from '@/components/ui';
 import { ForecastCoverageNotice, ForecastCoverage, formatForecastValue } from '@/components/forecast-coverage-notice';
 import { useFeedback } from '@/context/FeedbackContext';
-import { ForecastMovementHistory } from '@/components/forecast-movement-history';
+import { ForecastMovementHistory, type ForecastWarehouseModel } from '@/components/forecast-movement-history';
+import { ForecastWeekPicker, type ForecastDayRange } from '@/components/forecast-week-picker';
 
 type ForecastRow = {
   item_id: number;
@@ -27,12 +28,16 @@ type ForecastRow = {
   safety_stock: number | null;
   current_week_issued: number | null;
   current_week_received: number;
+  incoming_quantity: number;
   forecast_next_week: number | null;
   forecast_next_week_raw: number | null;
   recommended_order_quantity: number | null;
+  range_forecast?: number | null;
+  range_shortage?: number | null;
   needs_replenishment: boolean | null;
   forecast_status?: string;
   warehouse_count: number;
+  warehouse_models?: ForecastWarehouseModel[];
   replenishment_location_count: number;
 };
 
@@ -42,6 +47,8 @@ type ForecastKpis = {
   total_forecast_next_week: number | null;
   materials_requiring_replenishment: number | null;
   total_recommended_order_quantity: number | null;
+  total_range_forecast?: number | null;
+  total_range_shortage?: number | null;
 };
 
 type ForecastPeriod = {
@@ -96,19 +103,21 @@ export default function ForecastPage() {
   const [error, setError] = useState<string | null>(null);
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
   const [weekStart, setWeekStart] = useState('');
+  const [dateRange, setDateRange] = useState<ForecastDayRange | null>(null);
   const [availableWeeks, setAvailableWeeks] = useState<NonNullable<ForecastResponse['available_weeks']>>([]);
   const [view, setView] = useState<ForecastResponse['view'] | null>(null);
   const [closeThroughDate, setCloseThroughDate] = useState<string | null>(null);
   const [coverage, setCoverage] = useState<ForecastCoverage | null>(null);
   const [closingHistory, setClosingHistory] = useState(false);
-  const [historyItem, setHistoryItem] = useState<ForecastRow | null>(null);
+  const [historyItemId, setHistoryItemId] = useState<number | null>(null);
+  const historyItem = rows.find(row => row.item_id === historyItemId);
   const request = useRef<AbortController | null>(null);
 
   const query = useMemo(() => new URLSearchParams({
     ...(warehouseId ? { warehouse_id: warehouseId } : {}),
     ...(weekStart ? { week_start: weekStart } : {}),
-  }).toString(), [warehouseId, weekStart]);
-  const liveWeek = availableWeeks.find(week => week.is_current);
+    ...(dateRange ? { range_from: dateRange.from, range_to: dateRange.to } : {}),
+  }).toString(), [warehouseId, weekStart, dateRange]);
 
   const filteredRows = useMemo(() => {
     const normalizedSearch = search.trim().toLocaleLowerCase('vi');
@@ -184,7 +193,7 @@ export default function ForecastPage() {
         actions={(
           <div className="flex flex-wrap items-center justify-end gap-2">
           <Button variant="secondary" onClick={() => showAlert({ title: 'Lưu ý về dự báo', tone: 'info',
-            message: 'Lượng đã nhập chỉ tính các lần nhập đã duyệt trong tuần và kho đang chọn. Dự báo lượng xuất vẫn dùng lịch sử xuất. Tuần quá khứ dùng tồn cuối tuần; dự báo áp dụng cho tuần liền sau.\nTồn an toàn = lượng xuất tuần cao nhất − lượng xuất trung bình của những tuần có xuất, trong 12 tuần hoàn tất gần nhất của từng vật tư–kho; làm tròn lên. Nếu cả 12 tuần không có xuất thì tồn an toàn bằng 0. Thời gian giao hàng cố định 7 ngày.\nTồn an toàn và đề xuất nhập chỉ tính khi đủ lịch sử liên tục; dấu “—” không phải 0. Kết quả quá khứ được tính lại từ lịch sử đang lưu, không phải bản chụp lần chạy cũ. Chốt dữ liệu áp dụng đến Chủ nhật gần nhất của hiện tại, sau khi đã xử lý đầy đủ chứng từ.' })}>
+            message: 'Lượng đã nhập chỉ tính các lần nhập đã duyệt trong tuần và kho đang chọn. Dự báo lượng xuất vẫn dùng lịch sử xuất. Tuần quá khứ dùng tồn cuối tuần; dự báo áp dụng cho tuần liền sau.\nTồn an toàn = lượng xuất tuần cao nhất − lượng xuất trung bình của những tuần có xuất, trong 12 tuần hoàn tất gần nhất của từng vật tư–kho; làm tròn lên. Nếu cả 12 tuần không có xuất thì tồn an toàn bằng 0. Thời gian giao hàng cố định 7 ngày.\nKhi xem một phần tuần, hệ thống phân bổ dự báo theo lượng xuất của từng thứ trong 12 tuần hoàn tất. Lượng thiếu được cộng theo ngày và theo kho. Kỳ hiện tại tính hàng dự kiến về theo ngày thực hiện của lần nhập. Kỳ quá khứ bắt đầu từ tồn cuối tuần dữ liệu.\nTồn an toàn và đề xuất nhập chỉ tính khi đủ lịch sử liên tục; dấu “—” không phải 0. Kết quả quá khứ được tính lại từ lịch sử đang lưu, không phải bản chụp lần chạy cũ. Chốt dữ liệu áp dụng đến Chủ nhật gần nhất của hiện tại, sau khi đã xử lý đầy đủ chứng từ.' })}>
             <Info className="size-4" />Lưu ý
           </Button>
           <Button variant="secondary" disabled={loading || closingHistory} onClick={() => void loadForecast()}>
@@ -212,15 +221,15 @@ export default function ForecastPage() {
           icon={<ShieldCheck className="size-5" />}
         />
         <ForecastKpiCard
-          label="Dự báo lượng xuất tuần sau"
-          value={loading ? '—' : formatForecastValue(kpis.total_forecast_next_week, integer)}
+          label={dateRange ? 'Dự báo xuất trong kỳ' : 'Dự báo lượng xuất tuần sau'}
+          value={loading ? '—' : formatForecastValue(dateRange ? kpis.total_range_forecast : kpis.total_forecast_next_week, integer)}
           unit="đơn vị"
           tone="blue"
           icon={<CalendarClock className="size-5" />}
         />
         <ForecastKpiCard
-          label="Tổng lượng hàng cần nhập thêm"
-          value={loading ? '—' : formatForecastValue(kpis.total_recommended_order_quantity, integer)}
+          label={dateRange ? 'Tổng lượng thiếu trong kỳ' : 'Tổng lượng hàng cần nhập thêm'}
+          value={loading ? '—' : formatForecastValue(dateRange ? kpis.total_range_shortage : kpis.total_recommended_order_quantity, integer)}
           unit="đơn vị"
           tone="emerald"
           icon={<PackagePlus className="size-5" />}
@@ -237,16 +246,13 @@ export default function ForecastPage() {
           if (value !== warehouseId) { request.current?.abort(); setWarehouseId(value); setLoading(true); setError(null); }
         }} className="form-control w-full font-medium">
           <option value="">Tất cả kho hàng</option>
-          {warehouses.map(warehouse => <option key={warehouse.id} value={warehouse.id}>{warehouse.name}</option>)}
+          {warehouses.filter(warehouse => !warehouse.is_quarantine).map(warehouse => <option key={warehouse.id} value={warehouse.id}>{warehouse.name}</option>)}
         </FilterSelect>
-        <FilterSelect id="forecast-week" label="Lọc dự báo theo tuần" value={weekStart} onChange={value => {
-          if (value !== weekStart) { request.current?.abort(); setWeekStart(value); setLoading(true); setError(null); }
-        }} className="form-control w-full font-medium">
-          <option value="">Tuần hiện tại{liveWeek ? ` (${formatDateVN(liveWeek.week_start)} – ${formatDateVN(liveWeek.week_end)})` : ''}</option>
-          {availableWeeks.filter(week => !week.is_current).map(week => <option key={week.week_start} value={week.week_start}>
-            {formatDateVN(week.week_start)} – {formatDateVN(week.week_end)}
-          </option>)}
-        </FilterSelect>
+        <ForecastWeekPicker value={weekStart} range={dateRange} weeks={availableWeeks} currentWeekStart={period?.current_week_start}
+          onApply={(week, range) => {
+            if (week === weekStart && range?.from === dateRange?.from && range?.to === dateRange?.to) return;
+            request.current?.abort(); setWeekStart(week); setDateRange(range); setLoading(true); setError(null);
+          }} />
         <span className="whitespace-nowrap text-right text-xs text-slate-500">Hiển thị <strong>{loading ? '—' : filteredRows.length}</strong> vật tư</span>
       </div>
 
@@ -264,9 +270,9 @@ export default function ForecastPage() {
           <WholeRowViewport label="Danh sách dự báo" key={`${warehouseId}-${search}-${loading}`}>
             <table className="document-table forecast-table w-full min-w-[1180px] table-fixed border-collapse text-left">
               <colgroup>
-                <col className="w-[4%]" /><col className="w-[13%]" /><col className="w-[21%]" />
-                <col className="w-[11%]" /><col className="w-[10%]" /><col className="w-[13%]" />
-                <col className="w-[15%]" /><col className="w-[13%]" />
+                <col className="w-[4%]" /><col className="w-[13%]" /><col className="w-[19%]" />
+                <col className="w-[10%]" /><col className="w-[9%]" /><col className="w-[11%]" />
+                <col className="w-[10%]" /><col className="w-[12%]" /><col className="w-[12%]" />
               </colgroup>
               <thead>
                 <tr className="table-header">
@@ -276,27 +282,31 @@ export default function ForecastPage() {
                   <th className="px-3 py-3 text-center">Số lượng tồn hiện tại</th>
                   <th className="px-3 py-3 text-center">Tồn an toàn</th>
                   <th className="px-3 py-3 text-center">Số lượng đã nhập trong tuần</th>
-                  <th className="px-3 py-3 text-center">Số lượng dự báo sẽ xuất trong tuần sau</th>
-                  <th className="px-4 py-3 text-center">Số lượng cần nhập thêm</th>
+                  <th className="px-3 py-3 text-center">Hàng đang về</th>
+                  <th className="px-3 py-3 text-center">{dateRange ? 'Dự báo xuất trong kỳ' : 'Số lượng dự báo sẽ xuất trong tuần sau'}</th>
+                  <th className="px-4 py-3 text-center">{dateRange ? 'Lượng thiếu trong kỳ' : 'Số lượng cần nhập thêm'}</th>
                 </tr>
               </thead>
               <tbody>
                 {loading ? (
-                  <tr><td colSpan={8} className="paged-table-message text-center text-sm font-medium text-slate-500">Đang chạy mô hình dự báo...</td></tr>
+                  <tr><td colSpan={9} className="paged-table-message text-center text-sm font-medium text-slate-500">Đang chạy mô hình dự báo...</td></tr>
                 ) : filteredRows.length === 0 ? (
-                  <tr><td colSpan={8}><EmptyState title="Không có dữ liệu dự báo" description="Không tìm thấy vật tư phù hợp với bộ lọc hiện tại." /></td></tr>
+                  <tr><td colSpan={9}><EmptyState title="Không có dữ liệu dự báo" description="Không tìm thấy vật tư phù hợp với bộ lọc hiện tại." /></td></tr>
                 ) : filteredRows.map((row, index) => (
                   <tr key={row.item_id} className="table-row">
                     <td className="stt-column px-2 py-3">{index + 1}</td>
-                    <td className="px-3 py-3"><button type="button" className="text-left font-semibold text-blue-700 hover:underline" aria-label={`Lịch sử ${row.item_code}`} onClick={() => setHistoryItem(row)}>{row.item_code}</button></td>
+                    <td className="px-3 py-3"><button type="button" className="text-left font-semibold text-blue-700 hover:underline" aria-label={`Lịch sử ${row.item_code}`} onClick={() => setHistoryItemId(row.item_id)}>{row.item_code}</button></td>
                     <td className="break-words px-3 py-3 font-semibold text-slate-900">{row.item_name}</td>
                     <td className="px-3 py-3 text-center font-medium tabular-nums text-slate-700">{formatForecastValue(row.current_stock, quantity)}</td>
                     <td className="px-3 py-3 text-center font-semibold tabular-nums text-blue-700">{formatForecastValue(row.safety_stock, integer)}</td>
                     <td className="px-3 py-3 text-center font-medium tabular-nums text-slate-700">{formatForecastValue(row.current_week_received, quantity)}</td>
-                    <td className="px-3 py-3 text-center font-semibold tabular-nums text-blue-700" title={row.forecast_next_week == null ? 'Chưa đủ dữ liệu dự báo' : undefined}>{formatForecastValue(row.forecast_next_week, integer)}</td>
+                    <td className="px-3 py-3 text-center font-medium tabular-nums text-slate-700">
+                      {view?.mode === 'historical_week_close' ? '—' : formatForecastValue(row.incoming_quantity, quantity)}
+                    </td>
+                    <td className="px-3 py-3 text-center font-semibold tabular-nums text-blue-700" title={row.forecast_next_week == null ? 'Chưa đủ dữ liệu dự báo' : undefined}>{formatForecastValue(dateRange ? row.range_forecast : row.forecast_next_week, integer)}</td>
                     <td className="px-4 py-3 text-center">
-                      <span className={row.needs_replenishment ? 'font-bold tabular-nums text-amber-700' : 'font-medium tabular-nums text-slate-400'}>
-                        {formatForecastValue(row.recommended_order_quantity, integer)}
+                      <span className={(dateRange ? (row.range_shortage ?? 0) > 0 : row.needs_replenishment) ? 'font-bold tabular-nums text-amber-700' : 'font-medium tabular-nums text-slate-400'}>
+                        {formatForecastValue(dateRange ? row.range_shortage : row.recommended_order_quantity, integer)}
                       </span>
                     </td>
                   </tr>
@@ -305,13 +315,13 @@ export default function ForecastPage() {
             </table>
           </WholeRowViewport>
           <div className="forecast-update flex min-h-10 shrink-0 items-center justify-between gap-2 border-t border-slate-100 px-4 text-xs text-slate-500">
-            <span className="date-value">{loading ? 'Đang cập nhật...' : period ? `${view?.mode === 'historical_week_close' ? `Số liệu cuối tuần ${formatDateVN(view.as_of_date)} · ` : ''}Tuần dự báo ${formatDateVN(period.forecast_week_start)} – ${formatDateVN(period.forecast_week_end)}` : 'Dự báo hiện tại'}</span>
+            <span className="date-value">{loading ? 'Đang cập nhật...' : period ? `${view?.mode === 'historical_week_close' ? `Số liệu cuối tuần ${formatDateVN(view.as_of_date)} · ` : ''}${dateRange ? `Kỳ xem ${formatDateVN(dateRange.from)} – ${formatDateVN(dateRange.to)}` : `Tuần dự báo ${formatDateVN(period.forecast_week_start)} – ${formatDateVN(period.forecast_week_end)}`}` : 'Dự báo hiện tại'}</span>
             <span className="date-value">{lastUpdated ? `Cập nhật lúc ${lastUpdated.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}` : 'Chưa cập nhật'}</span>
           </div>
         </div>
 
       {historyItem && <ForecastMovementHistory item={historyItem} warehouseId={warehouseId} warehouses={warehouses}
-        weekStart={period?.current_week_start || weekStart} forecastPeriod={period} asOfDate={view?.as_of_date} onClose={() => setHistoryItem(null)} />}
+        weekStart={period?.current_week_start || weekStart} forecastPeriod={period} asOfDate={view?.as_of_date} onClose={() => setHistoryItemId(null)} />}
     </div>
   );
 }

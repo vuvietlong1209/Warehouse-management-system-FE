@@ -35,6 +35,8 @@ export type ManagedDocument = {
   completion_reason: string | null; can_delete: boolean; completed_at?: string;
   items: DocumentLine[]; movements: Operation[]; payments: Operation[];
 };
+export type DocumentSummary = Pick<ManagedDocument, 'id' | 'code' | 'order_date' | 'warehouse_name' | 'partner_name'
+  | 'lifecycle_status' | 'planned_amount' | 'outstanding_amount'> & { quantity_ordered: number };
 export const stateLabel: Record<string, string> = { Draft: 'Mới lập', Active: 'Đang thực hiện', Completed: 'Hoàn thành', Pending: 'Chờ xác nhận', Confirmed: 'Đã xác nhận', Rejected: 'Đã từ chối', Cancelled: 'Đã hủy' };
 export const purposeLabel: Record<string, string> = { PAYMENT: 'Thanh toán tiền hàng', ADVANCE: 'Ứng trước tiền hàng', SECURITY: 'Đặt cọc bảo đảm', REFUND: 'Hoàn tiền', SECURITY_REFUND: 'Hoàn trả cọc' };
 export const isSecurityRefund = (payment: Operation) => payment.purpose === 'REFUND' && payment.refund_of_purpose === 'SECURITY' && payment.refund_of_security_action !== 'APPLY';

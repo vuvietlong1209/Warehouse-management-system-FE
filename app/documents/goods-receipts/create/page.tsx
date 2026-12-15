@@ -8,20 +8,15 @@ import { useRouter } from 'next/navigation';
 import { AlertTriangle, BadgeCheck, FileText, PackagePlus, Plus, Save, Trash2 } from 'lucide-react';
 import { DocumentCreateShell } from '@/components/document-create-shell';
 import { SearchableSelect } from '@/components/searchable-select';
-import { ReplenishmentDialog, type SelectedReplenishmentItem } from '@/components/replenishment-dialog';
-import { Button, RequiredMark } from '@/components/ui';
+import { DocumentInitialDialog, ReplenishmentDialog } from '@/components/document-dialogs';
+import type { SelectedReplenishmentItem } from '@/components/replenishment-dialog';
+import { Button, RequiredMark, formatDateVN } from '@/components/ui';
 import { useFeedback } from '@/context/FeedbackContext';
 import { useWarehouse } from '@/context/WarehouseContext';
 import { useDocumentSubmission } from '@/lib/use-document-submission';
-import { DocumentInitialDialog, type InitialDocument } from '@/components/document-initial-dialog';
+import type { InitialDocument } from '@/components/document-initial-dialog';
 import { documentApi, documentPath } from '@/lib/document-api';
-
-type ReceiptLine = {
-  item_id: number;
-  quantity_ordered: number;
-  unit_price: number;
-  bin_id: number;
-};
+import { pricedDocumentItems, useDocumentPrices, type DraftDocumentItem } from '@/lib/use-document-prices';
 
 const today = businessDateISO;
 const receiptCode = () => `PO-${new Date().getFullYear()}-${Date.now().toString().slice(-6)}`;
@@ -65,18 +60,28 @@ export default function CreateGoodsReceiptPage() {
   const [description, setDescription] = useState('');
   const [replenishmentOpen, setReplenishmentOpen] = useState(false);
   const hydratedFromSelection = useRef(false);
-  const [lineItems, setLineItems] = useState<ReceiptLine[]>([
-    { item_id: items[0]?.id || 1, quantity_ordered: 1, unit_price: 0, bin_id: firstBinId },
+  const [lineItems, setLineItems] = useState<DraftDocumentItem[]>([
+    { item_id: items[0]?.id || 1, quantity_ordered: 1, bin_id: firstBinId },
   ]);
+  const pricedLines = useDocumentPrices('receipt', partnerId, orderDate, lineItems);
+  const warehouseOptions = useMemo(() => warehouses.map(warehouse => ({ value: warehouse.id, label: warehouse.name, searchText: warehouse.code })), [warehouses]);
+  const partnerOptions = useMemo(() => partners.map(partner => ({ value: partner.id, label: `${partner.code} - ${partner.name}` })), [partners]);
+  const itemOptions = useMemo(() => items.map(item => ({ value: item.id, label: `${item.code} - ${item.name}` })), [items]);
+  const binOptions = useMemo(() => bins.filter(bin => bin.warehouse_id === warehouseId).map(bin => ({
+    value: bin.id, label: `BIN-${bin.location_id}: ${bin.description} · Sức chứa ${Number(bin.max_capacity).toLocaleString('vi-VN')}`,
+  })), [bins, warehouseId]);
 
-  const invoiceTotal = useMemo(() => lineItems.reduce(
+  const invoiceTotal = useMemo(() => pricedLines.reduce(
     (total, line) => total + (Number(line.quantity_ordered) || 0) * (Number(line.unit_price) || 0),
     0,
-  ), [lineItems]);
+  ), [pricedLines]);
   const totalQuantity = useMemo(() => lineItems.reduce(
     (total, line) => total + (Number(line.quantity_ordered) || 0),
     0,
   ), [lineItems]);
+  const stockByBin = useMemo(() => new Map(bins.map(bin => [
+    bin.id, items.reduce((total, item) => total + getItemStock(item.id, bin.id), 0),
+  ])), [bins, getItemStock, items]);
   const binCapacityStates = useMemo(() => {
     const incomingByBin = new Map<number, number>();
     lineItems.forEach(line => incomingByBin.set(
@@ -84,7 +89,7 @@ export default function CreateGoodsReceiptPage() {
       (incomingByBin.get(line.bin_id) || 0) + (Number(line.quantity_ordered) || 0),
     ));
     return new Map(bins.map(bin => {
-      const currentStock = items.reduce((total, item) => total + getItemStock(item.id, bin.id), 0);
+      const currentStock = stockByBin.get(bin.id) || 0;
       const incoming = incomingByBin.get(bin.id) || 0;
       const maxCapacity = Number(bin.max_capacity) || 5000;
       return [bin.id, {
@@ -95,7 +100,7 @@ export default function CreateGoodsReceiptPage() {
         overflow: Math.max(0, currentStock + incoming - maxCapacity),
       }];
     }));
-  }, [bins, getItemStock, items, lineItems]);
+  }, [bins, stockByBin, lineItems]);
   const capacityWarningCount = useMemo(() => (
     [...binCapacityStates.values()].filter(state => state.overflow > 0).length
   ), [binCapacityStates]);
@@ -117,7 +122,6 @@ export default function CreateGoodsReceiptPage() {
     setLineItems(requestedIds.map(itemId => ({
       item_id: itemId,
       quantity_ordered: 1,
-      unit_price: 0,
       bin_id: targetBin.id,
     })));
   }, [bins, items, warehouses]);
@@ -134,7 +138,6 @@ export default function CreateGoodsReceiptPage() {
     const nextLines = selectedIds.map(itemId => ({
       item_id: itemId,
       quantity_ordered: 1,
-      unit_price: 0,
       bin_id: targetBin.id,
     }));
     const changingWarehouse = targetWarehouseId !== warehouseId;
@@ -144,7 +147,7 @@ export default function CreateGoodsReceiptPage() {
       const isPristineDefault = !hasIncomingSelection
         && previous.length === 1
         && previous[0].quantity_ordered === 1
-        && previous[0].unit_price === 0;
+        && previous[0].manualPrice === undefined;
       const base = changingWarehouse || isPristineDefault ? [] : previous;
       const existingKeys = new Set(base.map(line => `${line.item_id}:${line.bin_id}`));
       return [...base, ...nextLines.filter(line => !existingKeys.has(`${line.item_id}:${line.bin_id}`))];
@@ -158,26 +161,22 @@ export default function CreateGoodsReceiptPage() {
     if (nextBin) setLineItems(previous => previous.map(line => ({ ...line, bin_id: nextBin.id })));
   };
 
-  const changeLine = (index: number, field: keyof ReceiptLine, value: number) => {
-    setLineItems(previous => previous.map((line, lineIndex) => (
-      lineIndex === index ? { ...line, [field]: value } : line
-    )));
+  const changeLine = <Field extends keyof DraftDocumentItem>(index: number, field: Field, value: DraftDocumentItem[Field]) => {
+    setLineItems(previous => previous.map((line, lineIndex) => {
+      if (lineIndex !== index) return line;
+      const manualPrice = field === 'item_id' && line.item_id !== value ? undefined : line.manualPrice;
+      return { ...line, manualPrice, [field]: value };
+    }));
   };
 
   const addLine = () => {
     setLineItems(previous => [...previous, {
       item_id: items[0]?.id || 1,
       quantity_ordered: 1,
-      unit_price: 0,
       bin_id: bins.find(bin => bin.warehouse_id === warehouseId)?.id || 1,
     }]);
   };
 
-  const makeDocument = (): InitialDocument => ({
-    code, order_date: orderDate, warehouse_id: warehouseId, partner_id: partnerId,
-    description, request_key: requestKey.current,
-    items: lineItems.map(line => ({ ...line, quantity_ordered: Number(line.quantity_ordered), unit_price: Number(line.unit_price) })),
-  });
   const persist = async (body: InitialDocument & Record<string, unknown>, approve?: boolean) => {
     if (!submission.begin()) return;
     try {
@@ -192,7 +191,15 @@ export default function CreateGoodsReceiptPage() {
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (submitting || initialValue || !lineItems.length) return;
-    const body = makeDocument();
+    const pricedItems = pricedDocumentItems(pricedLines);
+    if (!pricedItems) {
+      notify({ tone: 'warning', title: 'Nhập đơn giá cho từng sản phẩm' });
+      return;
+    }
+    const body: InitialDocument = {
+      code, order_date: orderDate, warehouse_id: warehouseId, partner_id: partnerId,
+      description, request_key: requestKey.current, items: pricedItems,
+    };
     if (((event.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null)?.value === 'initial') {
       setInitialValue(body); return;
     }
@@ -237,8 +244,8 @@ export default function CreateGoodsReceiptPage() {
           <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
             <div><label htmlFor="receipt-code" className="form-label">Mã đơn nhập<RequiredMark /></label><input id="receipt-code" value={code} onChange={event => setCode(event.target.value)} className="form-control font-semibold" required /></div>
             <div><label htmlFor="receipt-date" className="form-label">Ngày lập đơn<RequiredMark /></label><ShortDateField id="receipt-date" label="Ngày lập đơn" value={orderDate} onChange={setOrderDate}   required /></div>
-            <div><label htmlFor="receipt-warehouse" className="form-label">Kho nhập hàng<RequiredMark /></label><SearchableSelect id="receipt-warehouse" label="Kho nhập hàng" value={warehouseId} onChange={value => changeWarehouse(Number(value))} options={warehouses.map(warehouse => ({ value: warehouse.id, label: warehouse.name, searchText: warehouse.code }))} required /></div>
-            <div className="xl:col-span-2"><label htmlFor="receipt-partner" className="form-label">Nhà cung cấp<RequiredMark /></label><SearchableSelect id="receipt-partner" label="Nhà cung cấp" value={partnerId} onChange={value => setPartnerId(Number(value))} options={partners.map(partner => ({ value: partner.id, label: `${partner.code} - ${partner.name}` }))} required /></div>
+            <div><label htmlFor="receipt-warehouse" className="form-label">Kho nhập hàng<RequiredMark /></label><SearchableSelect id="receipt-warehouse" label="Kho nhập hàng" value={warehouseId} onChange={value => changeWarehouse(Number(value))} options={warehouseOptions} required /></div>
+            <div className="xl:col-span-2"><label htmlFor="receipt-partner" className="form-label">Nhà cung cấp<RequiredMark /></label><SearchableSelect id="receipt-partner" label="Nhà cung cấp" value={partnerId} onChange={value => setPartnerId(Number(value))} options={partnerOptions} required /></div>
             <div><label htmlFor="receipt-description" className="form-label">Ghi chú đơn nhập</label><input id="receipt-description" value={description} onChange={event => setDescription(event.target.value)} placeholder="Ghi chú thêm..." className="form-control" /></div>
           </div>
 
@@ -249,16 +256,22 @@ export default function CreateGoodsReceiptPage() {
             </div>
 
             <div className="space-y-2">
-              {lineItems.map((line, index) => {
+              {pricedLines.map((line, index) => {
                 const capacity = binCapacityStates.get(line.bin_id);
                 const isOverCapacity = Boolean(capacity?.overflow);
                 return (
                 <div key={index} className={`grid grid-cols-1 gap-2 rounded-xl border p-2.5 sm:grid-cols-2 xl:grid-cols-[minmax(160px,1.65fr)_minmax(145px,1.25fr)_80px_115px_125px_32px] xl:items-start ${isOverCapacity ? 'border-rose-300 bg-rose-50/70 ring-2 ring-rose-100' : 'border-slate-200 bg-slate-50/70'}`}>
-                  <div className="min-w-0"><label htmlFor={`receipt-item-${index}`} className="form-label !mb-1 !text-[11px] !leading-4">Sản phẩm<RequiredMark /></label><SearchableSelect id={`receipt-item-${index}`} label={`Sản phẩm dòng ${index + 1}`} value={line.item_id} onChange={value => changeLine(index, 'item_id', Number(value))} options={items.map(item => ({ value: item.id, label: `${item.code} - ${item.name}` }))} className="!min-h-8 !px-2 !text-xs" required /></div>
-                  <div className="min-w-0"><label htmlFor={`receipt-bin-${index}`} className="form-label !mb-1 !text-[11px] !leading-4">Vị trí (Bin)<RequiredMark /></label><SearchableSelect id={`receipt-bin-${index}`} label={`Vị trí dòng ${index + 1}`} value={line.bin_id} onChange={value => changeLine(index, 'bin_id', Number(value))} options={bins.filter(bin => bin.warehouse_id === warehouseId).map(bin => ({ value: bin.id, label: `BIN-${bin.location_id}: ${bin.description} · Sức chứa ${Number(bin.max_capacity).toLocaleString('vi-VN')}` }))} className={`!min-h-8 !px-2 !text-xs ${isOverCapacity ? '!border-rose-400 !text-rose-700' : ''}`} searchPlaceholder="Tìm theo mã hoặc mô tả vị trí..." required /></div>
+                  <div className="min-w-0"><label htmlFor={`receipt-item-${index}`} className="form-label !mb-1 !text-[11px] !leading-4">Sản phẩm<RequiredMark /></label><SearchableSelect id={`receipt-item-${index}`} label={`Sản phẩm dòng ${index + 1}`} value={line.item_id} onChange={value => changeLine(index, 'item_id', Number(value))} options={itemOptions} className="!min-h-8 !px-2 !text-xs" required /></div>
+                  <div className="min-w-0"><label htmlFor={`receipt-bin-${index}`} className="form-label !mb-1 !text-[11px] !leading-4">Vị trí (Bin)<RequiredMark /></label><SearchableSelect id={`receipt-bin-${index}`} label={`Vị trí dòng ${index + 1}`} value={line.bin_id} onChange={value => changeLine(index, 'bin_id', Number(value))} options={binOptions} className={`!min-h-8 !px-2 !text-xs ${isOverCapacity ? '!border-rose-400 !text-rose-700' : ''}`} searchPlaceholder="Tìm theo mã hoặc mô tả vị trí..." required /></div>
                   <div><label htmlFor={`receipt-quantity-${index}`} className="form-label whitespace-nowrap !mb-1 !text-[11px] !leading-4">Lượng yêu cầu<RequiredMark /></label><input id={`receipt-quantity-${index}`} type="number" min="1" value={line.quantity_ordered} onFocus={event => event.currentTarget.select()} onChange={event => changeLine(index, 'quantity_ordered', Number(event.target.value))} className={`form-control !min-h-8 !px-2 text-center !text-xs font-bold ${isOverCapacity ? '!border-rose-400 !text-rose-700' : ''}`} required />{capacity ? <span className={`mt-0.5 block whitespace-nowrap text-center text-[10px] font-medium leading-3 ${isOverCapacity ? 'text-rose-600' : 'text-slate-500'}`}>Sức chứa khả thi còn lại: {Math.max(0, capacity.maxCapacity - capacity.projectedStock).toLocaleString('vi-VN')}</span> : null}</div>
-                  <div><label htmlFor={`receipt-price-${index}`} className="form-label whitespace-nowrap !mb-1 !text-[11px] !leading-4">Đơn giá (VND)<RequiredMark /></label><input id={`receipt-price-${index}`} type="number" min="0" value={line.unit_price} onFocus={event => event.currentTarget.select()} onChange={event => changeLine(index, 'unit_price', Number(event.target.value))} className="form-control !min-h-8 !px-2 !text-xs" required /></div>
-                  <div><span className="form-label !mb-1 !text-[11px] !leading-4">Thành tiền</span><output className="flex min-h-8 items-center justify-end rounded-lg border border-blue-100 bg-blue-50 px-2 text-xs font-bold tabular-nums text-blue-700">{(line.quantity_ordered * line.unit_price).toLocaleString('vi-VN')} ₫</output></div>
+                  <div>
+                    <label htmlFor={`receipt-price-${index}`} className="form-label whitespace-nowrap !mb-1 !text-[11px] !leading-4">Đơn giá (VND)<RequiredMark /></label>
+                    <input id={`receipt-price-${index}`} type="number" min="0" step="0.01" value={line.unit_price ?? ''} placeholder="Nhập đơn giá"
+                      title={line.suggestion ? `Giá từ đơn ${line.suggestion.source_code} · ${formatDateVN(line.suggestion.operation_date)}` : undefined}
+                      onFocus={event => event.currentTarget.select()} onChange={event => changeLine(index, 'manualPrice', event.target.value === '' ? null : Number(event.target.value))}
+                      className="form-control !min-h-8 !px-2 !text-xs" required />
+                  </div>
+                  <div><span className="form-label !mb-1 !text-[11px] !leading-4">Thành tiền</span><output className="flex min-h-8 items-center justify-end rounded-lg border border-blue-100 bg-blue-50 px-2 text-xs font-bold tabular-nums text-blue-700">{line.unit_price === null ? '—' : `${(line.quantity_ordered * line.unit_price).toLocaleString('vi-VN')} ₫`}</output></div>
                   <div className="flex justify-end sm:col-span-2 xl:col-span-1 xl:mt-5 xl:justify-center"><button type="button" aria-label={`Xóa dòng nhập số ${index + 1}`} disabled={lineItems.length === 1} onClick={() => setLineItems(previous => previous.filter((_, lineIndex) => lineIndex !== index))} className="inline-flex size-8 items-center justify-center rounded-md text-rose-500 hover:bg-rose-50 hover:text-rose-700 disabled:cursor-not-allowed disabled:opacity-30"><Trash2 className="size-4" /></button></div>
                   {isOverCapacity && capacity ? <div className="flex items-center gap-2 border-t border-rose-200 pt-2 text-xs font-bold text-rose-600 sm:col-span-2 xl:col-span-6"><AlertTriangle className="size-4 shrink-0" />Vị trí đang có {capacity.currentStock.toLocaleString('vi-VN')}, đơn nhập thêm tổng {capacity.incoming.toLocaleString('vi-VN')}; vượt sức chứa {capacity.maxCapacity.toLocaleString('vi-VN')} là {capacity.overflow.toLocaleString('vi-VN')} đơn vị.</div> : null}
                 </div>

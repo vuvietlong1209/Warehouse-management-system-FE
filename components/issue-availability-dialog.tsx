@@ -1,11 +1,12 @@
 'use client';
 
 import { FilterSelect } from '@/components/filter-select';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { PackageCheck, Search, X } from 'lucide-react';
 import { BaseUnit, Bin, Item, Warehouse } from '@/types/warehouse';
 import { matchesDocumentSearch } from '@/components/document-filters';
 import { Button, WholeRowViewport } from '@/components/ui';
+import { DocumentItemOrdersDialog, type DocumentItemOrderScope } from '@/components/document-item-orders-dialog';
 
 export type SelectedIssueItem = {
   itemId: number;
@@ -41,6 +42,8 @@ export function IssueAvailabilityDialog({
   const [search, setSearch] = useState('');
   const [onlyReady, setOnlyReady] = useState(true);
   const [selected, setSelected] = useState<Map<number, SelectedIssueItem>>(new Map());
+  const [orderScope, setOrderScope] = useState<DocumentItemOrderScope | null>(null);
+  const panel = useRef<HTMLDivElement>(null);
 
   const activeWarehouses = useMemo(() => warehouses.filter(warehouse => warehouse.status), [warehouses]);
   const activeWarehouseIds = useMemo(
@@ -58,10 +61,19 @@ export function IssueAvailabilityDialog({
   );
 
   useEffect(() => {
-    const closeOnEscape = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose(); };
+    const closeOnEscape = (event: KeyboardEvent) => { if (event.key === 'Escape' && !orderScope) onClose(); };
     window.addEventListener('keydown', closeOnEscape);
     return () => window.removeEventListener('keydown', closeOnEscape);
-  }, [onClose]);
+  }, [onClose, orderScope]);
+
+  useEffect(() => {
+    if (panel.current) panel.current.inert = orderScope !== null;
+  }, [orderScope]);
+
+  const closeOrders = () => {
+    if (panel.current) panel.current.inert = false;
+    setOrderScope(null);
+  };
 
   const binOptions = useMemo(() => activeBins.filter(bin => !warehouseId || bin.warehouse_id === Number(warehouseId)), [activeBins, warehouseId]);
   const rows = useMemo(() => {
@@ -95,9 +107,9 @@ export function IssueAvailabilityDialog({
     });
   };
 
-  return (
+  return <>
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs">
-      <div role="dialog" aria-modal="true" aria-labelledby="issue-availability-title" className="ui-dialog proposal-dialog flex max-h-[90vh] w-full max-w-[1200px] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl">
+      <div ref={panel} role="dialog" aria-modal="true" aria-hidden={orderScope ? true : undefined} aria-labelledby="issue-availability-title" className="ui-dialog proposal-dialog flex max-h-[90vh] w-full max-w-[1200px] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl">
         <div className="flex shrink-0 items-start justify-between gap-4 border-b border-slate-200 px-5 py-4">
           <div>
             <h2 id="issue-availability-title" className="flex items-center gap-2 text-lg font-bold text-slate-900"><PackageCheck className="size-5 text-blue-600" /> Xem xuất kho khả thi</h2>
@@ -135,7 +147,13 @@ export function IssueAvailabilityDialog({
                     return (
                     <tr key={`${item.id}-${bin.id}`} className="table-row">
                       <td className="px-2 py-2.5 text-center"><input type="checkbox" aria-label={`Chọn ${item.code} tại BIN-${bin.location_id}`} className="size-4 rounded border-slate-300" checked={checked} disabled={disabled} onChange={() => toggleSelection(item.id, bin.id, bin.warehouse_id)} /></td>
-                      <td className="px-3 py-2.5"><span className="document-code">{item.code}</span></td>
+                      <td className="px-3 py-2.5">
+                        <button type="button" className="document-code text-left hover:underline focus-visible:underline" aria-haspopup="dialog"
+                          aria-label={`Xem đơn xuất của ${item.code} tại BIN-${bin.location_id}`}
+                          onClick={() => setOrderScope({ kind: 'issue', item, bin, warehouseName: warehouse?.name || bin.warehouse_name || '—', unit: units.find(unit => unit.id === item.base_unit_id)?.code || '' })}>
+                          {item.code}
+                        </button>
+                      </td>
                       <td className="break-words px-3 py-2.5 font-medium text-slate-900">{item.name}</td>
                       <td className="break-words px-3 py-2.5"><span className="font-semibold text-slate-700">BIN-{bin.location_id}</span><span className="block text-xs text-slate-500">{bin.description}</span></td>
                       <td className="break-words px-3 py-2.5">{warehouse?.name || bin.warehouse_name || '—'}</td>
@@ -159,5 +177,6 @@ export function IssueAvailabilityDialog({
         </div>
       </div>
     </div>
-  );
+    {orderScope && <DocumentItemOrdersDialog scope={orderScope} onClose={closeOrders} />}
+  </>;
 }

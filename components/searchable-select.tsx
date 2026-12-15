@@ -44,12 +44,14 @@ export function SearchableSelect({
   const selected = options.find(option => String(option.value) === String(value));
   const listId = `${id}-options`;
   const filtered = useMemo(() => {
+    if (!open) return options;
     const terms = normalize(query).trim().split(/\s+/).filter(Boolean);
+    if (!terms.length) return options;
     return options.filter(option => {
       const text = normalize(`${option.label} ${option.searchText || ''}`);
       return terms.every(term => text.includes(term));
     });
-  }, [options, query]);
+  }, [open, options, query]);
 
   const showMenu = (initialQuery = '') => {
     if (disabled) return;

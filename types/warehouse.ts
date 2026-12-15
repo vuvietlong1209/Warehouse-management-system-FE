@@ -46,6 +46,7 @@ export interface Warehouse {
   code: string;
   name: string;
   status: boolean;
+  is_quarantine?: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -98,6 +99,7 @@ export interface GoodsReceiptDetail {
 }
 
 export interface GoodsReceipt {
+  internal_transfer?: boolean;
   first_date?: string;
   request_key?: string;
   id: number;
@@ -137,6 +139,7 @@ export interface GoodsIssueDetail {
 }
 
 export interface GoodsIssue {
+  internal_transfer?: boolean;
   first_date?: string;
   request_key?: string;
   id: number;
@@ -176,6 +179,7 @@ export interface InventoryCheckDetail {
 }
 
 export interface InventoryCheck {
+  check_reason?: 'ROUTINE' | 'DAMAGE';
   id: number;
   code: string;
   from_date: string;

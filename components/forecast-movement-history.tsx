@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { Info } from 'lucide-react';
 import { DocumentModal } from '@/components/document-modal';
 import { FilterSelect } from '@/components/filter-select';
 import { Button, WholeRowViewport, formatDateVN } from '@/components/ui';
@@ -13,8 +14,16 @@ type History = { scope: string; item: { unit: string }; period: { from_date: str
   summary: { received: number; issued: number } };
 const ranges = [['week', '1 tuần'], ['two_weeks', '2 tuần'], ['month', '1 tháng'], ['two_months', '2 tháng']] as const;
 const number = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 2 });
+const modelNames = {
+  naive: 'Naive (tuần gần nhất)',
+  wma: 'Bình quân di động có trọng số (WMA)',
+  linear_regression: 'Hồi quy tuyến tính',
+};
+export type ForecastWarehouseModel = { warehouse_id: number; warehouse_name: string | null;
+  deployment_method: keyof typeof modelNames | null; selected_wma_window: number | null };
 type ForecastItem = { item_id: number; item_code: string; item_name: string; current_stock: number | null;
-  safety_stock: number | null; current_week_received?: number | null; forecast_next_week: number | null; recommended_order_quantity: number | null };
+  safety_stock: number | null; current_week_received?: number | null; forecast_next_week: number | null;
+  recommended_order_quantity: number | null; warehouse_models?: ForecastWarehouseModel[] };
 
 export function ForecastMovementHistory({ item, warehouseId, warehouses, weekStart, forecastPeriod, asOfDate, onClose }: {
   item: ForecastItem; warehouses: { id: number; name: string }[];
@@ -30,6 +39,7 @@ export function ForecastMovementHistory({ item, warehouseId, warehouses, weekSta
   const metricsLoading = !usePageMetrics && forecast?.scope !== scope;
   const metrics = usePageMetrics ? item : forecast?.scope === scope ? forecast.item : null;
   const forecastError = !usePageMetrics && forecast?.scope === scope ? forecast.error : '';
+  const warehouseModels = metrics?.warehouse_models ?? [];
 
   useEffect(() => {
     if (usePageMetrics) return;
@@ -79,7 +89,35 @@ export function ForecastMovementHistory({ item, warehouseId, warehouses, weekSta
       hint: latestPrice == null ? (loading ? 'Đang tải giá nhập…' : 'Chưa có giá nhập') : `Giá nhập: ${number.format(latestPrice)} ₫`,
       title: result?.latest_receipt ? `${result.latest_receipt.code} · ${formatDateVN(result.latest_receipt.order_date)}` : undefined },
   ];
-  return <DocumentModal title={`Lịch sử nhập/xuất · ${item.item_code} · ${item.item_name}`} wide onClose={onClose} className="forecast-history-dialog"
+  const modelsNotice = (
+    <details className="relative" onKeyDown={event => {
+      if (event.key !== 'Escape' || !event.currentTarget.open) return;
+      event.stopPropagation();
+      event.currentTarget.open = false;
+    }}>
+      <summary className="ui-button-secondary ui-button-sm cursor-pointer list-none whitespace-nowrap [&::-webkit-details-marker]:hidden">
+        <Info className="size-3.5" aria-hidden="true" /> Lưu ý
+      </summary>
+      <div className="absolute right-0 top-full z-30 mt-2 max-h-[45dvh] w-[min(22rem,calc(100vw-5rem))] overflow-auto rounded-lg border border-slate-200 bg-white p-3 text-xs shadow-lg" aria-live="polite">
+        {forecastPeriod && <p className="mb-2 text-slate-600">Tuần dự báo {formatDateVN(forecastPeriod.forecast_week_start)} – {formatDateVN(forecastPeriod.forecast_week_end)}</p>}
+        {metricsLoading && <p className="text-slate-600">Đang tải mô hình…</p>}
+        {forecastError && <p className="text-slate-600">Không tải được mô hình dự báo.</p>}
+        {!metricsLoading && !forecastError && !warehouseModels.length && <p className="text-slate-600">Chưa có dự báo cho vật tư trong phạm vi này.</p>}
+        {!!warehouseModels.length && <dl className="divide-y divide-slate-100">
+          {warehouseModels.map(({ warehouse_id, warehouse_name, deployment_method, selected_wma_window }) => (
+            <div key={warehouse_id} className="py-2 first:pt-0 last:pb-0">
+              <dt className="font-semibold text-slate-800">{warehouse_name || warehouses.find(warehouse => warehouse.id === warehouse_id)?.name || `Kho #${warehouse_id}`}</dt>
+              <dd className="mt-0.5 text-slate-600">
+                {(deployment_method && modelNames[deployment_method]) || 'Chưa có dự báo'}
+                {deployment_method === 'wma' && selected_wma_window != null ? ` · ${selected_wma_window} tuần` : ''}
+              </dd>
+            </div>
+          ))}
+        </dl>}
+      </div>
+    </details>
+  );
+  return <DocumentModal title={`Lịch sử nhập/xuất · ${item.item_code} · ${item.item_name}`} wide onClose={onClose} className="forecast-history-dialog" actions={modelsNotice}
     style={{ height: Math.min(760, 400 + Math.min(8, result?.data.length || 1) * 44) }}>
     <div className="shrink-0 space-y-3 border-b px-4 py-3">
       <dl aria-label="Chỉ tiêu vật tư" aria-busy={metricsLoading} className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">

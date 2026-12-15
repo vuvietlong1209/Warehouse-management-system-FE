@@ -15,17 +15,17 @@ type IdleStockResponse = { data: IdleStockRow[]; as_of_date: string;
   pagination: { page: number; page_size: number; total: number; total_pages: number } };
 const number = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 2 });
 
-export function DashboardIdleStock() {
+export function DashboardIdleStock({ asOfDate }: { asOfDate?: string } = {}) {
   const { warehouses, dataRevision } = useWarehouse();
   const [warehouseId, setWarehouseId] = useState(''), [minimumDays, setMinimumDays] = useState('60');
   const [search, setSearch] = useState(''), [showAll, setShowAll] = useState(false);
   const [page, setPage] = useState(1), [pageSize, setPageSize] = useState(25), [reload, setReload] = useState(0);
-  const [result, setResult] = useState<IdleStockResponse | null>(null);
-  const [loading, setLoading] = useState(true), [error, setError] = useState<string | null>(null);
+  const [result, setResult] = useState<(IdleStockResponse & { requestedDate?: string }) | null>(null);
+  const [pending, setLoading] = useState(true), [failure, setError] = useState<{ date?: string; message: string } | null>(null);
   const request = useRef<AbortController | null>(null);
   const query = new URLSearchParams({ min_idle_days: minimumDays, page: String(showAll ? page : 1),
     page_size: String(showAll ? pageSize : 5), ...(warehouseId ? { warehouse_id: warehouseId } : {}),
-    ...(search.trim() ? { search: search.trim() } : {}) }).toString();
+    ...(search.trim() ? { search: search.trim() } : {}), ...(asOfDate ? { as_of_date: asOfDate } : {}) }).toString();
 
   useEffect(() => {
     request.current?.abort();
@@ -36,12 +36,12 @@ export function DashboardIdleStock() {
         const response = await fetch(`/api/dashboard/idle-stock?${query}`, { cache: 'no-store', signal: controller.signal });
         const body = await response.json();
         if (!response.ok) throw new Error(body.message || body.error || 'Không tải được vật tư tồn lâu');
-        if (!controller.signal.aborted) setResult(body);
-      } catch (cause) { if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : 'Không tải được dữ liệu'); }
+        if (!controller.signal.aborted) setResult({ ...body, requestedDate: asOfDate });
+      } catch (cause) { if (!controller.signal.aborted) setError({ date: asOfDate, message: cause instanceof Error ? cause.message : 'Không tải được dữ liệu' }); }
       finally { if (!controller.signal.aborted) setLoading(false); }
     }, 200);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [query, dataRevision, reload]);
+  }, [query, dataRevision, reload, asOfDate]);
 
   const change = (apply: () => void) => { request.current?.abort(); setLoading(true); setPage(1); apply(); };
   const filters = (suffix: string) => <div className="grid gap-2 sm:grid-cols-[1fr_12rem_1.4fr]">
@@ -55,8 +55,11 @@ export function DashboardIdleStock() {
       <input type="search" aria-label="Tìm vật tư tồn lâu" placeholder="Tìm mã hoặc tên vật tư..." maxLength={128} value={search} onChange={event => change(() => setSearch(event.target.value))} className="form-control pl-8"/>
     </div>
   </div>;
+  const error = failure?.date === asOfDate ? failure?.message : undefined;
+  const displayed = result?.requestedDate === asOfDate ? result : null;
+  const loading = pending || (!displayed && !error);
   const errorNotice = error && <div role="alert" className="flex shrink-0 items-center justify-between gap-2 border-b border-rose-100 bg-rose-50 px-4 py-2 text-xs text-rose-800">{error}<Button size="sm" variant="secondary" onClick={() => setReload(value => value + 1)}>Thử lại</Button></div>;
-  const rows = result?.data || [], pagination = result?.pagination;
+  const rows = displayed?.data || [], pagination = displayed?.pagination;
 
   return <>
     <section aria-label="Vật tư tồn kho lâu không giao dịch" aria-hidden={showAll || undefined} className="table-container">
@@ -69,7 +72,7 @@ export function DashboardIdleStock() {
       <div className="overflow-x-auto" aria-busy={loading}><IdleStockTable rows={rows.slice(0, 5)} offset={0} loading={loading}/></div>
       <footer className="flex flex-wrap justify-between gap-2 border-t border-slate-100 px-4 py-2.5 text-xs text-slate-700">
         <span>{loading ? 'Đang cập nhật...' : `Hiển thị ${Math.min(rows.length, 5)} / ${pagination?.total || 0} dòng · Ưu tiên giá trị tồn cao nhất`}</span>
-        {result && <span className="date-value">Tính đến {formatDateVN(result.as_of_date)}</span>}
+        {displayed && <span className="date-value">Tính đến {formatDateVN(displayed.as_of_date)}</span>}
       </footer>
     </section>
     {showAll && <DocumentModal title="Vật tư tồn kho lâu không giao dịch" wide className="h-[80dvh]" onClose={() => change(() => setShowAll(false))}>
